@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import vm from 'node:vm'
+import { foldDashboard } from '../src/index.js'
 
 const settle = () => new Promise(resolve => setImmediate(resolve))
 const interpolate = (text, params) => text.replace(/\{(\w+)\}/g, (match, key) => params && key in params ? String(params[key]) : match)
@@ -104,6 +105,86 @@ function harness({ language = 'en', fetch: customFetch, code = bundle, services 
     component: (tree, name, predicate = () => true) => find(tree, node => node.type?.name === name && predicate(node)),
   }
 }
+
+async function costDashboard(usage) {
+  const slots = new Map()
+  const h = harness({ language: 'zh', services: { slots: {
+    inject: (_name, register) => register(),
+    register({ name }, render) { slots.set(name, render); return () => slots.delete(name) },
+  } } })
+  const now = Date.parse('2026-12-14T12:00:00Z')
+  const usageEvents = usage.map(([provider, model, input]) => [now, provider, model, input, 0, 0, 0, 0, 0])
+  const data = foldDashboard({ tz: 0, sessions: { sample: { usageEvents } } }, {}, now)
+  h.render(slots.get('sidebar.footer.action'), {}).tree.props.onClick()
+  const overlay = slots.get('shell.overlay')()
+  const api = { dashboard: async () => data }
+  const render = () => h.render(overlay.type, { ...overlay.props, api })
+  render().flush()
+  await settle()
+  return { view: () => render().tree, locale: h.locale }
+}
+
+const dashField = (tree, name) => find(tree, n => n.props?.className === 'dshus-dash-' + name)
+const dashRow = (tree, name) => find(tree, n => n.props?.className === 'dshus-dash-rank-main' &&
+  textOf(dashField(n, 'rank-model')) === name)
+
+test('dashboard costs merge Astra across providers and use each subtotal for its own shares', async () => {
+  const { view } = await costDashboard([
+    ['alpha', 'gpt-6.3-astra', 750_000],
+    ['beta', 'gpt-6.3-astra', 250_000],
+    ['beta', 'gpt-6-astra', 200_000],
+    ['beta', 'unpriced-model', 300_000],
+  ])
+  const tree = view()
+  assert.equal(textOf(dashField(tree, 'stat-value')), '$10.00')
+  assert.equal(textOf(dashField(tree, 'stat-sub')), '仅统计已定价请求')
+  const astra = dashRow(tree, 'gpt-6.3-astra')
+  assert.equal(textOf(dashField(astra, 'rank-value')), '$8.00')
+  assert.equal(textOf(dashField(astra, 'rank-pct')), '80%')
+  assert.match(textOf(dashField(tree, 'legend')), /gpt-6\.3-astra\s+80%/)
+  assert.ok(find(tree, n => n.props?.role === 'gridcell' && n.props['aria-label'].includes('gpt-6.3-astra $8.00')))
+  astra.props.onClick()
+  const expanded = view()
+  const parts = textOf(dashField(expanded, 'rank-parts')).replace(/\s+/g, ' ').trim()
+  assert.equal(parts, 'alpha $6.00 75% beta $2.00 25%')
+  find(expanded, n => n.props?.id === 'dshus-dash-group').props.onChange('provider')
+  const beta = dashRow(view(), 'beta')
+  assert.equal(textOf(dashField(beta, 'rank-value')), '$4.00')
+  assert.equal(textOf(dashField(beta, 'rank-pct')), '40%')
+})
+
+test('dashboard costs distinguish unpriced and free models even with no positive charges', async () => {
+  const { view } = await costDashboard([['alpha', 'unpriced-model', 200], ['beta', 'ox-alpha-free', 100]])
+  const tree = view()
+  const unknown = dashRow(tree, 'unpriced-model')
+  const free = dashRow(tree, 'ox-alpha-free')
+  assert.equal(textOf(dashField(unknown, 'rank-value')), '未定价')
+  assert.equal(textOf(dashField(unknown, 'rank-pct')), '—')
+  assert.equal(textOf(dashField(free, 'rank-value')), '$0')
+  assert.equal(textOf(dashField(free, 'rank-pct')), '0%')
+  for (const row of [unknown, free]) {
+    assert.equal(find(dashField(row, 'rank-bar'), n => n.type === 'i').props.style.width, '0%')
+  }
+  const legend = textOf(dashField(tree, 'legend'))
+  assert.match(legend, /unpriced-model\s+—/)
+  assert.match(legend, /ox-alpha-free\s+0%/)
+})
+
+test('dashboard costs show a localized price-table hint when every call is unpriced', async () => {
+  const { view, locale } = await costDashboard([['alpha', 'unpriced-model', 200]])
+  for (const [language, value, note] of [
+    ['zh', '未定价', '请在价格表中补充单价'],
+    ['en', 'Unpriced', 'Add rates in the price table'],
+    ['ja', '価格未設定', '価格表で単価を設定してください'],
+  ]) {
+    locale.switch(language)
+    const tree = view()
+    assert.equal(textOf(dashField(tree, 'stat-value')), value)
+    assert.equal(textOf(dashField(tree, 'stat-sub')), note)
+    assert.equal(textOf(dashField(tree, 'chart-total')), value)
+    assert.equal(dashField(tree, 'stat').props['data-dshus-tip'], undefined)
+  }
+})
 
 test('token output speed sorts TPS, shows TTFT with provider-only subtext, expands, and translates empty states', () => {
   const h = harness(), type = h.plugin.__components.TokenSpeedRanking

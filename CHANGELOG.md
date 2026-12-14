@@ -1,5 +1,45 @@
 # 更新日志 / Changelog
 
+## 0.3.0 - 2026-12-14
+
+<a id="v030-zh"></a>
+**简体中文** · [English](#v030-en)
+
+### ✨ 新增与改进
+
+- 新增「工作区用量」和「智能体团队」页面。可按工作区查看会话的 Token、费用和速度，也可查看团队任务板、展开成员树，从成员直接跳到请求日志。侧栏仪表盘同步加入这两项摘要。
+- 新会话主页新增用量概览、模型和模型配额，可查看本机会话的用量与热力图。概览卡片和游动鲸鱼可在「控制」中分别关闭。
+- 高级模型选择器支持列表和网格视图，显示上下文长度和视觉能力，并提供「查看用量明细」入口。宿主支持时，可在模型菜单中切换智能体团队协作。
+- 支持推理档位的模型可直接在高级模型选择器中调整推理等级。「控制」中的独立逐模型推理强度设置已移除。
+- 新增外观皮肤与强调色设置。配额页改进供应商卡片与周期额度的展示。
+- 更新内置模型价格表。仪表盘按模型查看成本时，会汇总同一模型在不同供应商的费用。
+- 兼容 DSH Desktop `>=0.2.1-rc.1`。宿主缺少 Zstd 支持时，智能体团队使用可读取的 SQLite 数据。
+
+### 🐛 问题修复
+
+- 修复配额刷新时旧结果覆盖新结果的问题。单个供应商查询失败时保留该供应商上一次成功的结果。
+- 仪表盘会区分免费请求和缺少单价的请求，便于判断哪些模型需要补填价格。
+- 修复设置侧栏中「用量统计」图标与文字之间的多余间距。
+
+<a id="v030-en"></a>
+**English** · [简体中文](#v030-zh)
+
+### ✨ New and improved
+
+- Added Workspace usage and Agent teams. Review session tokens, costs and speed by workspace, open team task boards and member trees, and jump from a member to their request log. The sidebar dashboard includes summaries for both views.
+- The new-session home adds an overview, models and model quotas, with usage statistics and a heatmap for local sessions. Controls can hide the overview card and swimming whale independently.
+- The advanced model selector adds list and grid views, context-window and vision badges, and a View usage breakdown shortcut. The model menu can switch agent teamwork on hosts that support it.
+- Models that expose reasoning levels can be adjusted directly in the advanced model selector. The standalone per-model reasoning settings have been removed from Controls.
+- Added appearance skins and accent colors. Refined provider quota cards and quota window displays.
+- Updated the built-in price table. The dashboard's model view combines spending for the same model across providers.
+- Compatible with DSH Desktop `>=0.2.1-rc.1`. On hosts without Zstd support, Agent teams uses the available SQLite data.
+
+### 🐛 Bug fixes
+
+- Fixed older quota refresh results overwriting newer results. If a provider refresh fails, its last successful result stays visible.
+- The dashboard distinguishes free requests from unpriced requests so users can see where to add rates.
+- Fixed the extra gap between the Usage Stats icon and label in the settings sidebar.
+
 ## 0.2.9 - 2026-11-12
 
 <a id="v029-zh"></a>

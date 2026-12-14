@@ -161,7 +161,7 @@ test('default-off reads never query; explicit refresh caches and survives restar
   const ctx = { get: name => name === 'credentials' ? undefined : base.get(name) }
   const options = { path, sources: { providers: async () => { calls++; return { ok: true, quotas: [{ provider: 'deepseek', name: 'DeepSeek', metrics: [{ kind: 'amount', remaining: 10, currency: 'CNY' }] }] } } } }
   const controller = createQuotaControls(ctx, options)
-  assert.deepEqual((await controller.get()).settings, { autoQuota: false, intervalMinutes: 10, showModelDetection: true, showLogs: true, showCosts: true, showRules: true, advancedModelSelect: true, modelSeatColor: 'blue', modelReasoning: true, customQueries: [] })
+  assert.deepEqual((await controller.get()).settings, { autoQuota: false, intervalMinutes: 10, showModelDetection: true, showLogs: true, showCosts: true, showRules: true, showHomeCard: true, showHeroWhale: true, advancedModelSelect: true, modelSeatColor: 'blue', uiTheme: 'host', uiAccent: 'auto', modelReasoning: true, customQueries: [] })
   await controller.tick()
   assert.deepEqual((await controller.read('providers')).quotas.map(row => [row.provider, row.status, row.metrics]), [['deepseek', 'unqueried', []]])
   assert.equal(calls, 0)
@@ -255,6 +255,25 @@ test('the advanced model selector switch and theme color persist and reject inva
   // An unknown stored palette (an old or hand-edited file) reads as blue.
   await writeFile(path, JSON.stringify({ settings: { modelSeatColor: 'pink' } }), 'utf8')
   assert.equal((await createQuotaControls(context(), options).get()).settings.modelSeatColor, 'blue')
+}))
+
+test('appearance skin and accent persist and reject invalid values', async () => temporary(async (path) => {
+  const options = { path, sources: {} }
+  const controller = createQuotaControls(context(), options)
+  assert.equal((await controller.get()).settings.uiTheme, 'host')
+  assert.equal((await controller.get()).settings.uiAccent, 'auto')
+  await controller.update({ uiTheme: 'obsidian', uiAccent: 'iris' })
+  const restarted = createQuotaControls(context(), options)
+  assert.equal((await restarted.get()).settings.uiTheme, 'obsidian')
+  assert.equal((await restarted.get()).settings.uiAccent, 'iris')
+  await assert.rejects(restarted.update({ uiTheme: 'neon' }), /外观皮肤无效/)
+  await assert.rejects(restarted.update({ uiAccent: 'pink' }), /强调色无效/)
+  assert.equal((await restarted.get()).settings.uiTheme, 'obsidian')
+  assert.equal((await restarted.get()).settings.uiAccent, 'iris')
+  await writeFile(path, JSON.stringify({ settings: { uiTheme: 'legacy', uiAccent: 'unknown' } }), 'utf8')
+  const sanitized = createQuotaControls(context(), options)
+  assert.equal((await sanitized.get()).settings.uiTheme, 'host')
+  assert.equal((await sanitized.get()).settings.uiAccent, 'auto')
 }))
 
 test('model reasoning visibility defaults on for old stores, persists, and validates writes atomically', async () => temporary(async (path) => {
@@ -602,8 +621,13 @@ test('desktop control routes persist settings and reject cross-origin writes and
     const providers = await (await fetch(root + 'quota-providers')).json()
     assert.equal(providers.providers.length, 2)
     assert.doesNotMatch(JSON.stringify(providers), /provider-secret|gateway-secret/)
-    const options = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ modelReasoning: false }) }
-    assert.equal((await (await fetch(root + 'controls', options)).json()).settings.modelReasoning, false)
+    const options = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ modelReasoning: false, showHomeCard: false, showHeroWhale: false }) }
+    const savedSettings = (await (await fetch(root + 'controls', options)).json()).settings
+    assert.equal(savedSettings.modelReasoning, false)
+    assert.equal(savedSettings.showHomeCard, false)
+    assert.equal(savedSettings.showHeroWhale, false)
+    assert.equal((await fetch(root + 'controls', { ...options, body: JSON.stringify({ showHomeCard: 'yes' }) })).status, 400)
+    assert.equal((await fetch(root + 'controls', { ...options, body: JSON.stringify({ showHeroWhale: 'yes' }) })).status, 400)
     assert.equal((await fetch(root + 'controls', { ...options, headers: { ...options.headers, origin: 'https://outside.example' } })).status, 403)
     assert.equal((await fetch(root + 'controls', { ...options, headers: { 'content-type': 'text/plain' } })).status, 400)
     assert.equal((await fetch(root + 'quota-test', { ...options, body: '{broken' })).status, 400)

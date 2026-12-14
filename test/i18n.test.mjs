@@ -33,6 +33,8 @@ const hostMessages = [
   '模型规则保存失败，请检查存储目录权限。',
   '规则开关值无效。',
   '要移除的规则不存在。',
+  '外观皮肤无效，请选择跟随宿主、深空黑曜、暖炭玄岩或白昼冷晶。',
+  '强调色无效，请选择默认、钴蓝、鸢尾紫、翡翠绿、琥珀金或钛银。',
 ]
 
 test('host API messages surfaced by the renderer all have translations', () => {

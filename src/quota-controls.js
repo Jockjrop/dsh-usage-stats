@@ -6,6 +6,8 @@ import { quotaTemplate, hasBuiltinQuotaQuery, officialQuotaSpec, customQuotaAuth
 
 export const QUOTA_INTERVALS = [10, 60, 300, 1440]
 const MODEL_SEAT_COLORS = ['red', 'green', 'yellow', 'blue', 'purple']
+const UI_THEMES = ['host', 'obsidian', 'warm', 'crystal']
+const UI_ACCENTS = ['auto', 'cobalt', 'iris', 'emerald', 'amber', 'mono']
 const MAX_BYTES = 1_048_576
 const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const clone = (value) => structuredClone(value)
@@ -21,7 +23,7 @@ export class QuotaControlError extends Error {
 const fail = (message, code, status) => { throw new QuotaControlError(message, code, status) }
 
 function defaults() {
-  return { autoQuota: false, intervalMinutes: 10, showModelDetection: true, showLogs: true, showCosts: true, showRules: true, advancedModelSelect: true, modelSeatColor: 'blue', modelReasoning: true, customQueries: [] }
+  return { autoQuota: false, intervalMinutes: 10, showModelDetection: true, showLogs: true, showCosts: true, showRules: true, showHomeCard: true, showHeroWhale: true, advancedModelSelect: true, modelSeatColor: 'blue', uiTheme: 'host', uiAccent: 'auto', modelReasoning: true, customQueries: [] }
 }
 
 /**
@@ -266,8 +268,12 @@ export function createQuotaControls(ctx, { path, legacyPath, sources, request = 
         settings.showLogs = saved.showLogs !== false
         settings.showCosts = saved.showCosts !== false
         settings.showRules = saved.showRules !== false
+        settings.showHomeCard = saved.showHomeCard !== false
+        settings.showHeroWhale = saved.showHeroWhale !== false
         settings.advancedModelSelect = saved.advancedModelSelect !== false
         if (MODEL_SEAT_COLORS.includes(saved.modelSeatColor)) settings.modelSeatColor = saved.modelSeatColor
+        if (UI_THEMES.includes(saved.uiTheme)) settings.uiTheme = saved.uiTheme
+        if (UI_ACCENTS.includes(saved.uiAccent)) settings.uiAccent = saved.uiAccent
         settings.modelReasoning = saved.modelReasoning !== false
         if (QUOTA_INTERVALS.includes(saved.intervalMinutes)) settings.intervalMinutes = saved.intervalMinutes
         if (Array.isArray(saved.customQueries)) {
@@ -463,6 +469,14 @@ export function createQuotaControls(ctx, { path, legacyPath, sources, request = 
           if (typeof patch.showRules !== 'boolean') fail('规则开关值无效。')
           next.showRules = patch.showRules
         }
+        if (patch.showHomeCard != null) {
+          if (typeof patch.showHomeCard !== 'boolean') fail('新会话主页概览开关值无效。')
+          next.showHomeCard = patch.showHomeCard
+        }
+        if (patch.showHeroWhale != null) {
+          if (typeof patch.showHeroWhale !== 'boolean') fail('新会话游动鲸鱼开关值无效。')
+          next.showHeroWhale = patch.showHeroWhale
+        }
         if (patch.advancedModelSelect != null) {
           if (typeof patch.advancedModelSelect !== 'boolean') fail('高级模型选择器开关值无效。')
           next.advancedModelSelect = patch.advancedModelSelect
@@ -470,6 +484,14 @@ export function createQuotaControls(ctx, { path, legacyPath, sources, request = 
         if (patch.modelSeatColor != null) {
           if (!MODEL_SEAT_COLORS.includes(patch.modelSeatColor)) fail('主题色无效，请选择红、绿、黄、蓝或紫。')
           next.modelSeatColor = patch.modelSeatColor
+        }
+        if (patch.uiTheme != null) {
+          if (!UI_THEMES.includes(patch.uiTheme)) fail('外观皮肤无效，请选择跟随宿主、深空黑曜、暖炭玄岩或白昼冷晶。')
+          next.uiTheme = patch.uiTheme
+        }
+        if (patch.uiAccent != null) {
+          if (!UI_ACCENTS.includes(patch.uiAccent)) fail('强调色无效，请选择默认、钴蓝、鸢尾紫、翡翠绿、琥珀金或钛银。')
+          next.uiAccent = patch.uiAccent
         }
         if (Object.prototype.hasOwnProperty.call(patch, 'modelReasoning')) {
           if (typeof patch.modelReasoning !== 'boolean') fail('模型推理强度开关值无效。')

@@ -7,8 +7,12 @@ import { verifyEngine } from '../src/lm-fingerprint-engine.js'
 
 export const archiveName = pkg => `${pkg.name.replace(/^@/, '').replace('/', '-')}-${pkg.version}.tgz`
 export const archiveAlias = 'dsh-usage-stats.tgz'
-const templates = new Set(['client.js', 'client-messages.js', 'client-styles.js', 'client-format.js', 'reasoning-settings.js', 'account-quotas-client.js', 'quota-brand-icons.js'])
-const packageFiles = new Set(['package.json', 'cordis.patch.yml', 'README.md', 'README.en.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'screenshots/icon.svg'])
+const templates = new Set(['client.js', 'client-messages.js', 'client-styles.js', 'client-format.js', 'account-quotas-client.js', 'quota-brand-icons.js'])
+const screenshots = [
+  'usage', 'quotas', 'detection', 'controls', 'logs', 'costs', 'rules', 'dashboard',
+  'home-overview', 'model-picker-grid', 'model-picker-usage', 'workspace-usage', 'agent-teams',
+].map(name => `screenshots/${name}.png`)
+const packageFiles = new Set(['package.json', 'cordis.patch.yml', 'README.md', 'README.en.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'screenshots/icon.svg', ...screenshots])
 const privateDirectories = /(?:^|\/)(?:storages|sessions|credentials|\.dsh|\.workbuddy|\.codex|\.ssh|\.local-archive|\.p0-evidence|usage-stats-lm-fingerprint)(?:\/|$)/i
 const privateNames = /^(?:\.env(?:\..+)?|\.npmrc|\.?auth\.(?:json|ya?ml)|\.?credentials?\.(?:json|ya?ml)|secrets?\.(?:json|ya?ml)|tokens?\.json|id_rsa|id_ed25519|(?:usage-stats|models-hub)-.+\.json(?:l)?(?:\..+)?)$/i
 const temporaryNames = /\.(?:log|bak|tmp|tgz|har|sqlite(?:-.*)?|db(?:-.*)?|pem|key|p12|pfx|jsonl(?:\.zstd)?)$/i
@@ -20,7 +24,7 @@ export function assertPublicFile(filename, content = '', { packed = false } = {}
   assert.ok(!privateDirectories.test(name) && !(privateNames.test(base) && base !== '.env.example'), 'Private file: ' + name)
   assert.ok(!temporaryNames.test(base), 'Private or temporary file: ' + name)
   if (packed) {
-    assert.ok(packageFiles.has(name) || /^(?:lib\/[^/]+\.js|locale\/[^/]+\.json|third_party\/.+|screenshots\/(?:usage|quotas|detection|controls|logs|costs|rules|dashboard)\.png)$/.test(name), 'Unexpected package member: ' + name)
+    assert.ok(packageFiles.has(name) || /^(?:lib\/[^/]+\.js|locale\/[^/]+\.json|third_party\/.+)$/.test(name), 'Unexpected package member: ' + name)
     assert.ok(!/(?:^|\/)(?:src|test|scripts|node_modules|\.git|release)(?:\/|$)/.test(name), 'Development package member: ' + name)
   }
   const text = String(content)
@@ -82,7 +86,7 @@ export async function checkRelease(directory, options = {}) {
   for (const filename of sources) assert.deepEqual(await fs.readFile(path.join(directory, 'src', filename)), await fs.readFile(path.join(directory, 'lib', filename)), 'Stale build: lib/' + filename)
   assert.equal(await fs.readFile(path.join(directory, 'lib/client.js'), 'utf8'), renderClient(directory), 'Stale client build')
   await verifyEngine(path.join(directory, 'third_party/lm-fingerprint'))
-  for (const filename of ['LICENSE', 'NOTICE', 'README.en.md', 'cordis.patch.yml', ...['en', 'zh', 'ja'].map(locale => `locale/${locale}.json`), ...['usage', 'quotas', 'detection', 'controls', 'logs', 'costs', 'rules', 'dashboard'].map(tab => `screenshots/${tab}.png`)]) await fs.access(path.join(directory, filename))
+  for (const filename of ['LICENSE', 'NOTICE', 'README.en.md', 'cordis.patch.yml', ...['en', 'zh', 'ja'].map(locale => `locale/${locale}.json`), ...screenshots]) await fs.access(path.join(directory, filename))
   return metadata
 }
 

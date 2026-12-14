@@ -2,7 +2,7 @@
   "url": "https://github.com/lobehub/lobe-icons",
   "commit": "c385b2b8d1f9e19aa86e628d4e23c91ee1111a47",
   "license": "MIT",
-  "usage": "SVG brand artwork from packages/static-svg/icons; fill colors adapted for a light brand canvas.",
+  "usage": "SVG brand artwork from packages/static-svg/icons; monochrome glyphs adapted with brand fill colors.",
   "assets": [
     {
       "path": "packages/static-svg/icons/openai.svg",
@@ -11,6 +11,94 @@
     {
       "path": "packages/static-svg/icons/kimi.svg",
       "sha": "1915850ee50ea636cc34b37aa11ba7f1ae0a26a2"
+    },
+    {
+      "path": "packages/static-svg/icons/claude-color.svg",
+      "sha": "62dc0db12dafd49c6232d9275c671237dea6a10a"
+    },
+    {
+      "path": "packages/static-svg/icons/gemini-color.svg",
+      "sha": "62681dfa7cf3db2940b527ed3cbcee7bacbb1b9b"
+    },
+    {
+      "path": "packages/static-svg/icons/deepseek-color.svg",
+      "sha": "3fc2302406e22f064f3efda71d8a7bcf0fc1dd41"
+    },
+    {
+      "path": "packages/static-svg/icons/qwen-color.svg",
+      "sha": "f2d0ada1616a6297ea2919b8b08c116ad2dbd8b5"
+    },
+    {
+      "path": "packages/static-svg/icons/zhipu-color.svg",
+      "sha": "0c6e61cea8afc110c0bfcb63894b584a9e1e4df1"
+    },
+    {
+      "path": "packages/static-svg/icons/kimi-color.svg",
+      "sha": "83878fa284769ca2729c272a310cce3a375b5746"
+    },
+    {
+      "path": "packages/static-svg/icons/minimax-color.svg",
+      "sha": "beb7adb86ec70eb994e17e95fbae1a08ef70c31d"
+    },
+    {
+      "path": "packages/static-svg/icons/grok.svg",
+      "sha": "efb1a6183cbd9d1b68471805dc6c663e2a6fd7ff"
+    },
+    {
+      "path": "packages/static-svg/icons/meta-color.svg",
+      "sha": "a8a8d94850914671505bdedd0eb36e4deaf6ff73"
+    },
+    {
+      "path": "packages/static-svg/icons/mistral-color.svg",
+      "sha": "8e03e244bf1035d2d4ea81e1c226a4c8c4ebd3c4"
+    },
+    {
+      "path": "packages/static-svg/icons/doubao-color.svg",
+      "sha": "e2511454cfd1fb336b9421123f30cbb8fb401eb3"
+    },
+    {
+      "path": "packages/static-svg/icons/stepfun-color.svg",
+      "sha": "920e8a607a09ea8d9e2b10efcefb5fbaf923d388"
+    },
+    {
+      "path": "packages/static-svg/icons/nvidia-color.svg",
+      "sha": "a9683c2e00dda9d92ce91ead02aab068919c22cc"
+    },
+    {
+      "path": "packages/static-svg/icons/cohere-color.svg",
+      "sha": "94bcb82cf9844e0c9b3aeffb543d23fe9bf93f04"
+    },
+    {
+      "path": "packages/static-svg/icons/google-color.svg",
+      "sha": "e8e0f867bdea446a77dce127bd44383a618fa0ec"
+    },
+    {
+      "path": "packages/static-svg/icons/hunyuan-color.svg",
+      "sha": "42edd6cd94c43c3d4ca6ef2fce956a6b24455040"
+    },
+    {
+      "path": "packages/static-svg/icons/yi-color.svg",
+      "sha": "8d0c6470b42fafda3226e6b9920049960fed3e1b"
+    },
+    {
+      "path": "packages/static-svg/icons/openrouter.svg",
+      "sha": "029070c8866964f3cb27851681058bd73843bef9"
+    },
+    {
+      "path": "packages/static-svg/icons/perplexity-color.svg",
+      "sha": "5f5a5ab5c1011b896455dab1876c2ee98318e69b"
+    },
+    {
+      "path": "packages/static-svg/icons/spark-color.svg",
+      "sha": "50c8faeae6bdfa28c95ad745c2fcd1352df84cbd"
+    },
+    {
+      "path": "packages/static-svg/icons/wenxin-color.svg",
+      "sha": "d4a877920be5c8be973e94ffd1c3987b27f991d4"
+    },
+    {
+      "path": "packages/static-svg/icons/ollama.svg",
+      "sha": "cc887e3dcfd2260c136e807a84909892dc139fc3"
     }
   ]
 }

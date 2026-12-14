@@ -232,6 +232,10 @@ test('the page title and tabs stay pinned while the panels scroll', () => {
   assert.match(toolbar, /background:\s*var\(--dsw-alias-bg-layer-2/, 'the toolbar must be opaque')
   assert.doesNotMatch(rule('.dshus-head'), /position:\s*sticky/, 'the title must not pin independently')
   assert.doesNotMatch(rule('.dshus-tabs'), /top:|position:\s*sticky/, 'tabs must not use a guessed title height')
+  assert.match(rule('.dshus-tabs'), /flex-wrap:\s*wrap/, 'settings tabs wrap cleanly instead of requiring horizontal scrolling')
+  assert.doesNotMatch(rule('.dshus-tabs'), /overflow-x:\s*auto/, 'settings tabs must not clip behind a horizontal scroll bar')
+  assert.match(rule('.dshus-dash-rank-main'), /grid-template-columns:\s*14px 8px/, 'dashboard rank row preserves its 6-column single-line grid')
+  assert.match(source, /className:\s*'dshus-dash-rank-name'[\s\S]{0,240}ModelBrandIcon/, 'dashboard rank brand icon sits inside .dshus-dash-rank-name so the 6-column grid never overflows')
   // `container-type` creates a containment context that can defeat sticky, so the
   // size container must wrap the panels, never the sticky header above them.
   assert.doesNotMatch(rule('.dshus-page'), /container-type/, 'the page root must not be a size container')
@@ -439,44 +443,47 @@ test('usage page keeps chart controls independent and shows only connected panel
   assert.ok(usageRefresh)
   assert.equal(walk(usageRefresh, (node) => node.type === 'svg')?.type, 'svg')
   const initialTabs = walkAll(page, (node) => node.props && node.props.role === 'tab')
-  assert.deepEqual(initialTabs.map(textOf), ['用量', '日志', '成本', '规则', '配额', '检测', '控制'])
+  assert.deepEqual(initialTabs.map(textOf), ['用量', '日志', '成本', '规则', '工作区用量', '智能体团队', '配额', '检测', '控制'])
   assert.equal(initialTabs[0].props['aria-selected'], true)
   assert.equal(initialTabs[1].props['aria-selected'], false)
   assert.equal(walk(page, (node) => node.props && node.props.id === 'dshus-quota-panel'), null)
   assert.match(textOf(page), /使用量热力图/)
-  const overviewCards = walk(page, (node) => node.props && node.props.className === 'dshus-statbar dshus-overview-bar')
-  // Each metric is its own inline column, so the divider rule can sit between
-  // neighbours without wrapping any of them in a separate card.
-  const overviewStats = walkAll(overviewCards, (node) => node.props?.className === 'dshus-stat')
-  assert.equal(overviewStats.length, 3)
-  assert.deepEqual(overviewStats.map((node) => textOf(walk(node, (c) => c.props?.className === 'k'))),
-    ['今日tokens数', '使用天数', '累计tokens数'])
-  assert.match(textOf(overviewCards), /30 今日tokens数.*12 使用天数.*427\.68M 累计tokens数/s)
-  assert.doesNotMatch(textOf(overviewCards), /最常使用模型/)
-  const overviewDetails = walk(page, (node) => node.props?.id === 'dshus-overview-details')
-  assert.equal(overviewDetails.props.hidden, true)
-  const toggleOverview = () => walk(page, (node) => node.props?.['aria-controls'] === 'dshus-overview-details')
-  assert.equal(toggleOverview().props['aria-expanded'], false)
-  toggleOverview().props.onClick()
-  page = render(section.type, section.props)
-  assert.equal(walk(page, (node) => node.props?.id === 'dshus-overview-details').props.hidden, false)
-  assert.equal(toggleOverview().props['aria-expanded'], true)
+  const overviewCards = walk(page, (node) => node.props && node.props.className === 'dshus-overview')
+  const overviewStats = walkAll(overviewCards, (node) => node.props?.className === 'dshus-bento-card')
+  assert.equal(overviewStats.length, 5)
+  assert.deepEqual(overviewStats.map((node) => textOf(walk(node, (c) => c.props?.className === 'dshus-bento-k'))),
+    ['使用天数', '累计tokens数', '缓存命中率', '最长任务时长', '最近常使用模型'])
+  // Today's tokens lead the card as one big number; the 14-day mini trend and
+  // its caption sit beside it, the secondary metrics follow underneath.
+  assert.match(textOf(overviewCards), /今日tokens数.*30.*14 天前.*今日.*使用天数.*12.*427\.68M/s)
+  assert.ok(walk(overviewCards, (node) => node.props?.className === 'dshus-spark'))
   assert.equal(walk(page, node => node.props?.id === 'dshus-token-details'), null)
   assert.doesNotMatch(textOf(page), /Token 分项/)
-  assert.ok(walk(page, node => node.type?.name === 'OverviewDetails'))
-  toggleOverview().props.onClick()
-  page = render(section.type, section.props)
-  assert.equal(walk(page, (node) => node.props?.id === 'dshus-overview-details').props.hidden, true)
-  assert.ok(walk(page, (node) => node.props?.className === 'dshus-statbar dshus-overview-bar'))
   assert.equal(walk(page, (node) => node.type?.name === 'SessionDetailsPanel'), null)
-  // The overview is no longer a grid of small cards.
   assert.equal(walk(page, (node) => node.props && node.props.className === 'dshus-cards'), null)
-  const modules = walkAll(page, (node) => node.props && node.props.className === 'dshus-module')
-  // The heatmap header carries the pager (range label + arrows) and the mode
-  // switch; the old 累计总量 caption is gone. An empty range label collapses to
-  // nothing, hence the collapsed double space before 每日.
-  assert.deepEqual(modules.slice(0, 4).map((node) => textOf(walk(node, (child) => child.type === 'h3')).replace(/\s+/g, ' ').trim()), ['概览指标', '今日Token用量 供应商·模型 按模型', '使用量热力图 每日 每周', '每日Token趋势图 7天 30天'])
-  assert.doesNotMatch(textOf(walk(modules[2], (node) => node.type === 'h3')), /累计总量/)
+  const modules = walkAll(page, (node) => /^dshus-module(?: |$)/.test(node.props?.className || ''))
+  // The three time views now share one card: the card heading is 时间视图 and
+  // every view keeps its own block heading and switches. An empty heatmap range
+  // label collapses to nothing, hence the collapsed space before 每日.
+  assert.deepEqual(modules.slice(0, 2).map((node) => textOf(walk(node, (child) => child.type === 'h3')).replace(/\s+/g, ' ').trim()), ['概览指标', '时间视图'])
+  const timeModule = modules[1]
+  assert.deepEqual(walkAll(timeModule, (node) => node.type === 'h4').map((node) => textOf(node).replace(/\s+/g, ' ').trim()), ['今日Token用量 供应商·模型 按模型', '使用量热力图 每日 每周', '每日Token趋势图 7天 30天'])
+  assert.doesNotMatch(textOf(timeModule), /累计总量/)
+  const timeLegend = walk(timeModule, (node) => node.props && node.props.className === 'dshus-time-legend')
+  assert.equal(timeLegend.props.role, 'group')
+  assert.equal(timeLegend.props['aria-label'], '模型图例')
+  const legendItems = walkAll(timeLegend, (node) => /^dshus-time-legend-item/.test(node.props?.className || ''))
+  assert.ok(legendItems.length > 0)
+  // Clicking a legend entry only re-weights the three charts: no request is
+  // re-issued, so the focused model key is handed straight to the charts.
+  assert.equal(legendItems[0].props['aria-pressed'], false)
+  legendItems[0].props.onClick()
+  page = render(section.type, section.props)
+  assert.equal(walk(page, (node) => node.type && node.type.name === 'Bars').props.focusKey, 'model-one')
+  assert.equal(walk(page, (node) => node.type && node.type.name === 'Heatmap').props.focusKey, 'model-one')
+  walkAll(walk(page, (node) => node.props && node.props.className === 'dshus-time-legend'), (node) => /^dshus-time-legend-item/.test(node.props?.className || ''))[0].props.onClick()
+  page = render(section.type, section.props)
+  assert.equal(walk(page, (node) => node.type && node.type.name === 'Bars').props.focusKey, '')
   // The heading check alone cannot see the heatmap body: Heatmap is a component
   // element here, so its output is asserted on the rendered subtree below.
   assert.match(injectedStyle.textContent, /\.dshus-bars \{ width: 100%;/)
@@ -631,9 +638,8 @@ test('usage page keeps chart controls independent and shows only connected panel
   assert.match(textOf(heatLegend), /少.*多/s)
   hookValues = sectionHooks
 
-  // The header contains the pager and mode switch without a duplicate total caption.
-  const heatModule = walkAll(page, (node) => node.props && node.props.className === 'dshus-module')[2]
-  const heatHeading = walk(heatModule, (node) => node.type === 'h3')
+  // The block header contains the pager and mode switch without a duplicate total caption.
+  const heatHeading = walk(page, (node) => node.type === 'h4' && textOf(node).includes('使用量热力图'))
   assert.doesNotMatch(textOf(heatHeading), /累计总量/)
   assert.equal(walk(heatHeading, (node) => node.props && node.props.className === 'dshus-heat-total-label'), null)
   // Check the rendered calendar as well as the page's Heatmap element.
@@ -1095,7 +1101,7 @@ test('usage page keeps chart controls independent and shows only connected panel
   const hitAreas = walkAll(chart, (node) => node.props && node.props.className === 'dshus-hour-hit')
   assert.ok(line)
   assert.match(line.props.points, /95,/) // 09:00 point
-  assert.equal(line.props.stroke, '#3b82f6')
+  assert.equal(line.props.style.stroke, 'var(--dshus-accent, #3b82f6)')
   assert.equal(hitAreas.length, 24)
   assert.match(hitAreas[9].props['aria-label'], /9时，3 次调用/)
   assert.match(textOf(chart), /调用次数/)

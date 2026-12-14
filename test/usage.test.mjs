@@ -563,6 +563,69 @@ test('dashboard model/provider ranking aggregates the range independent of granu
   assert.deepEqual(filtered.modelRanking.map((m) => m.model), ['v4-pro', 'v4-flash'])
 })
 
+test('dashboard prices GPT-6.3 Astra across providers, including retained usage and overrides', () => {
+  const state = defaultState()
+  state.tz = 0
+  const now = Date.parse('2026-12-14T12:00:00Z')
+  const model = 'gpt-6.3-astra'
+  const usage = { inputTokens: 100_000, outputTokens: 20_000, cacheReadTokens: 1_500_000, cacheWriteTokens: 10_000 }
+  for (const provider of ['a', 'b']) {
+    state.sessions[provider] = scanSessionEvents([{
+      type: 'assistant/message', time: now, data: { usage, message: { source: { provider, model } } },
+    }], 0)
+  }
+  for (const retained of [false, true]) {
+    if (retained) delete state.sessions.b.usageEvents
+    const view = foldDashboard(state, {}, now)
+    assert.equal(view.totals.cost, 4.6)
+    assert.deepEqual(view.modelRanking.map(row => row.cost), [2.3, 2.3])
+    assert.deepEqual(view.providerRanking.map(row => row.cost), [2.3, 2.3])
+    assert.deepEqual(view.modelRanking.map(row => row.days[0].cost), [2.3, 2.3])
+    assert.deepEqual(view.series.flatMap(point => point.models.map(row => row.cost)), [2.3, 2.3])
+    assert.equal(view.rows[0].cost, 2.3)
+    assert.equal(foldCosts(state, {}, now).rangeCost, 4.6)
+  }
+  const overrides = { [model]: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }
+  const custom = foldDashboard(state, { all: true }, now, [], overrides)
+  assert.equal(custom.totals.cost, 0.28)
+  assert.equal(custom.heatmap.totals.cost, 0.28)
+})
+
+test('dashboard keeps unpriced costs distinct from free calls and empty periods', () => {
+  const state = defaultState()
+  state.tz = 0
+  const now = Date.parse('2026-12-14T12:00:00Z')
+  const at = '2026-12-14T11:00:00Z'
+  state.sessions.live = scanSessionEvents([
+    usageEvent(at, 'gpt-6.3-astra', 1_000_000),
+    usageEvent(at, 'ox-alpha-free', 100),
+    usageEvent(at, 'unpriced-model', 200),
+  ], 0)
+  const mixed = foldDashboard(state, {}, now)
+  assert.equal(mixed.totals.cost, 8)
+  assert.equal(mixed.providerRanking[0].cost, 8)
+  assert.equal(mixed.series[11].cost, 8)
+  assert.equal(mixed.modelRanking.find(row => row.model === 'ox-alpha-free').cost, 0)
+  assert.equal(mixed.modelRanking.find(row => row.model === 'unpriced-model').cost, null)
+  for (const retained of [false, true]) {
+    if (retained) delete state.sessions.live.usageEvents
+    const model = 'unpriced-model'
+    const unknown = foldDashboard(state, { model }, now)
+    assert.equal(unknown.totals.cost, null)
+    assert.equal(unknown.modelRanking[0].cost, null)
+    assert.equal(unknown.modelRanking[0].days[0].cost, null)
+    assert.equal(unknown.providerRanking[0].cost, null)
+    assert.equal(unknown.series.find(point => point.calls).cost, null)
+    assert.equal(unknown.series.find(point => point.calls).models[0].cost, null)
+    assert.equal(unknown.series.find(point => !point.calls).cost, 0)
+    const history = foldDashboard(state, { all: true, model }, now)
+    assert.equal(history.heatmap.days.find(day => day.calls).cost, null)
+    assert.equal(history.heatmap.totals.cost, null)
+    assert.equal(foldDashboard(state, { model: 'ox-alpha-free' }, now).totals.cost, 0)
+    assert.equal(foldDashboard(state, { model: 'unused' }, now).totals.cost, 0)
+  }
+})
+
 test('cost range buckets merge once when rules fold several raw models into one row', () => {
   const state = defaultState()
   state.tz = -480

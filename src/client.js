@@ -193,6 +193,7 @@ var fmt = clientFormat.fmt
 var fmtExact = clientFormat.fmtExact
 var fmtReset = clientFormat.fmtReset
 var fmtInTz = clientFormat.fmtInTz
+var fmtRelative = clientFormat.fmtRelative
 var fmtFetched = clientFormat.fmtFetched
 var fmtCost = clientFormat.fmtCost
 var formatPct = clientFormat.formatPct
@@ -214,11 +215,40 @@ var UsageApi = (function () {
         var search = new URLSearchParams()
         if (opts.provider) search.set('provider', opts.provider)
         if (opts.model) search.set('model', opts.model)
+        if (opts.session) search.set('session', opts.session)
         if (opts.page > 1) search.set('page', String(opts.page))
         if (opts.pageSize) search.set('pageSize', String(opts.pageSize))
         search.set('tz', String(LOCAL_TZ))
         if (opts.fresh) search.set('fresh', '1')
         return fetch('/api/dsh-usage-stats/logs?' + search.toString(), { headers: { accept: 'application/json' } }).then(readJson)
+      }
+      UsageApi.prototype.teams = function (opts) {
+        opts = opts || {}
+        var search = new URLSearchParams()
+        if (opts.days) search.set('days', String(opts.days))
+        if (opts.from) search.set('from', opts.from)
+        if (opts.to) search.set('to', opts.to)
+        if (opts.q) search.set('q', opts.q)
+        if (opts.sort) search.set('sort', opts.sort)
+        search.set('tz', String(LOCAL_TZ))
+        if (opts.fresh) search.set('fresh', '1')
+        var suffix = search.toString()
+        return fetch('/api/dsh-usage-stats/teams' + (suffix ? '?' + suffix : ''), { headers: { accept: 'application/json' } }).then(readJson)
+      }
+      UsageApi.prototype.agentTeams = function (opts) {
+        opts = opts || {}
+        var search = new URLSearchParams()
+        if (opts.days) search.set('days', String(opts.days))
+        if (opts.from) search.set('from', opts.from)
+        if (opts.to) search.set('to', opts.to)
+        if (opts.q) search.set('q', opts.q)
+        if (opts.status) search.set('status', opts.status)
+        if (opts.cwd) search.set('cwd', opts.cwd)
+        if (opts.activeOnly) search.set('activeOnly', '1')
+        search.set('tz', String(LOCAL_TZ))
+        if (opts.fresh) search.set('fresh', '1')
+        var suffix = search.toString()
+        return fetch('/api/dsh-usage-stats/agent-teams' + (suffix ? '?' + suffix : ''), { headers: { accept: 'application/json' } }).then(readJson)
       }
       UsageApi.prototype.costs = function (opts) {
         var search = new URLSearchParams()
@@ -364,6 +394,82 @@ var clientStyles = createClientStyles()
 var styles = clientStyles.styles
 var SEAT_CSS = clientStyles.seatCss
 var SEAT_COLOR_CHOICES = clientStyles.seatColors || []
+var UI_THEME_CHOICES = clientStyles.uiThemes || ['host', 'obsidian', 'warm', 'crystal']
+var UI_ACCENT_CHOICES = clientStyles.uiAccents || []
+var UI_THEME_LABELS = { host: '跟随宿主', obsidian: '深空黑曜', warm: '暖炭玄岩', crystal: '白昼冷晶' }
+var UI_ACCENT_LABELS = { auto: '默认', cobalt: '钴蓝', iris: '鸢尾紫', emerald: '翡翠绿', amber: '琥珀金', mono: '钛银' }
+var UI_APPEARANCE_KEY = 'dshus.appearance.v1'
+var uiAppearanceState = { theme: 'host', accent: 'auto' }
+var uiAppearanceListeners = new Set()
+var uiAppearanceWrites = 0
+
+function uiSyncRootDataset() {
+      try {
+        if (typeof document !== 'undefined' && document.documentElement && document.documentElement.dataset) {
+          if (uiAppearanceState.theme === 'host') delete document.documentElement.dataset.dshusTheme
+          else document.documentElement.dataset.dshusTheme = uiAppearanceState.theme
+          if (uiAppearanceState.accent === 'auto') delete document.documentElement.dataset.dshusAccent
+          else document.documentElement.dataset.dshusAccent = uiAppearanceState.accent
+        }
+      } catch (e) { /* best-effort theming */ }
+    }
+
+function uiNormalizeTheme(theme) {
+      return UI_THEME_CHOICES.indexOf(theme) >= 0 ? theme : 'host'
+    }
+
+function uiNormalizeAccent(accent) {
+      for (var i = 0; i < UI_ACCENT_CHOICES.length; i++) {
+        if (UI_ACCENT_CHOICES[i].name === accent) return accent
+      }
+      return 'auto'
+    }
+
+function uiReadCachedAppearance() {
+      try {
+        if (typeof window === 'undefined' || !window.localStorage) return
+        var raw = window.localStorage.getItem(UI_APPEARANCE_KEY)
+        if (!raw) return
+        var parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object') {
+          uiAppearanceState = { theme: uiNormalizeTheme(parsed.theme), accent: uiNormalizeAccent(parsed.accent) }
+          uiSyncRootDataset()
+        }
+      } catch (e) { /* storage unavailable */ }
+    }
+
+function uiApplyAppearance(theme, accent) {
+      var nextTheme = theme !== undefined ? uiNormalizeTheme(theme) : uiAppearanceState.theme
+      var nextAccent = accent !== undefined ? uiNormalizeAccent(accent) : uiAppearanceState.accent
+      var changed = nextTheme !== uiAppearanceState.theme || nextAccent !== uiAppearanceState.accent
+      uiAppearanceState = { theme: nextTheme, accent: nextAccent }
+      uiSyncRootDataset()
+      try {
+        if (typeof window !== 'undefined' && window.localStorage && typeof window.localStorage.setItem === 'function') {
+          window.localStorage.setItem(UI_APPEARANCE_KEY, JSON.stringify(uiAppearanceState))
+        }
+      } catch (e) { /* ignore storage errors */ }
+      if (changed) {
+        uiAppearanceListeners.forEach(function (fn) { try { fn(uiAppearanceState) } catch (e) { /* ignore */ } })
+      }
+      return uiAppearanceState
+    }
+
+function useUiAppearance() {
+      var state = React.useState(uiAppearanceState)
+      var current = state[0], setCurrent = state[1]
+      React.useEffect(function () {
+        var onChange = function (next) { setCurrent({ theme: next.theme, accent: next.accent }) }
+        uiAppearanceListeners.add(onChange)
+        if (current.theme !== uiAppearanceState.theme || current.accent !== uiAppearanceState.accent) {
+          setCurrent({ theme: uiAppearanceState.theme, accent: uiAppearanceState.accent })
+        }
+        return function () { uiAppearanceListeners.delete(onChange) }
+      }, [])
+      return current
+    }
+
+uiReadCachedAppearance()
 // Stamped into the diagnostics so a stale renderer bundle (the host can serve
 // last build until the window is reloaded) is distinguishable from a real
 // layout regression.
@@ -516,6 +622,7 @@ function Heatmap(props) {
       var dayMap = props.dayMap
       var dayModelMap = props.dayModelMap
       var days = props.days
+      var focusKey = props.focusKey || ''
       var MIN_CELL = 15
       var GAP = 5
       // Reserve space at both edges so the grid fits the pane and clears its pager.
@@ -685,8 +792,9 @@ function Heatmap(props) {
         var detail = modelResult(tip.cell.date)
         var modelRows = detail.models.map(function (m) {
           return React.createElement('div', { className: 'dshus-tip-row', key: m.key },
+            m.key === '__all__' || m.key === '__rest__' ? null : React.createElement(ModelBrandIcon, { name: m.model, size: 13 }),
             React.createElement('span', { className: 'dshus-tip-swatch', style: { background: sharedModelColor(m.model) } }),
-            React.createElement('span', { 'data-dshus-tip': m.model }, m.model),
+            React.createElement('span', { className: 'dshus-tip-label', 'data-dshus-tip': m.model }, m.model),
             React.createElement('strong', { 'data-dshus-tip': fmtExact(m.billed) + ' tokens' }, fmt(m.billed)),
           )
         })
@@ -704,8 +812,8 @@ function Heatmap(props) {
           tipInWindow && bucket && detail.models.length === 0 && !weekly && React.createElement('div', { className: 'dshus-tip-val' },
             detail.status === 'loading' || detail.status === 'idle' ? t('正在读取模型明细…') : t('模型明细暂不可用'),
           ),
-          tipInWindow && React.createElement('div', { className: 'dshus-tip-row', style: { color: '#60a5fa' } },
-            React.createElement('span', null, t('总调用次数')),
+          tipInWindow && React.createElement('div', { className: 'dshus-tip-row', style: { color: 'var(--dshus-accent-2, #60a5fa)' } },
+            React.createElement('span', { className: 'dshus-tip-label' }, t('总调用次数')),
             React.createElement('strong', null, t('{count} 次', { count: fmtExact(bucket && bucket.calls) })),
           ),
         )
@@ -769,13 +877,24 @@ function Heatmap(props) {
             var level = heatLevel(cell.value, heat.max)
             var models = modelResult(cell.date).models
             var filled = weekly && c >= 7 - filledCells
+            // Legend focus: days that used the pinned model keep full strength,
+            // every other day fades so the model's own rhythm stands out.
+            var focusCls = ''
+            if (focusKey) {
+              var focusBilled = 0
+              for (var fi = 0; fi < models.length; fi++) {
+                if (sharedNormModelKey(models[fi].model || models[fi].key) === focusKey) focusBilled += models[fi].billed || 0
+              }
+              focusCls = focusBilled > 0 ? ' is-focus' : ' is-dim'
+            }
             var ariaLabel = t('{time}: {tokens} tokens，{count} 次调用', { time: weekly ? t('{date} 当周', { date: cell.date }) : cell.date, count: fmtExact(weekly ? weekBucket && weekBucket.calls : cell.bucket && cell.bucket.calls), tokens: fmtExact(weekly ? weekBucket && weekBucket.billed : cell.value) })
             if (models.length > 0) ariaLabel += '；' + models.map(function (m) { return m.model + ' ' + fmtExact(m.billed) }).join('；')
             return React.createElement('div', {
-              className: 'dshus-cell' + (filled ? ' weekly-filled' : ''),
+              className: 'dshus-cell' + (filled ? ' weekly-filled' : '') + focusCls,
               key: w + '-' + c,
               tabIndex: 0,
               role: 'gridcell',
+              'data-level': !weekly && level > 0 ? String(level) : undefined,
               'aria-label': ariaLabel,
               onMouseMove: function (e) { showTip(e, cell) },
               onClick: function (e) { if (weekly) setSelectedWeek(week.start); if (e) showTip(e, cell) },
@@ -791,7 +910,7 @@ function Heatmap(props) {
         )
       })
 
-      return React.createElement('div', { className: weekly ? 'dshus-heat-weekly' : undefined, style: { '--dshus-heat': '#0089ff' } },
+      return React.createElement('div', { className: weekly ? 'dshus-heat-weekly' : undefined },
         React.createElement('div', { className: 'dshus-heat-wrap' },
           React.createElement('div', {
             className: 'dshus-heat-viewport',
@@ -904,6 +1023,18 @@ function sharedModelDisplayName(name) {
       return slash !== -1 ? s.slice(slash + 1) : s
     }
 
+/** Team card headline: the workspace directory name, not the first session's
+ * title — a team is the project several sessions share. Falls back to the
+ * stored title for sessions without a workspace (detection, legacy rows). */
+function teamWorkspaceName(team) {
+      var cwd = String((team && team.cwd) || '').trim()
+      if (cwd) {
+        var parts = cwd.split(/[\\/]/).filter(function (part) { return part.length > 0 })
+        if (parts.length > 0) return parts[parts.length - 1]
+      }
+      return (team && team.title) || ''
+    }
+
 function groupModelRows(rows) {
       var merged = []
       var index = Object.create(null)
@@ -922,13 +1053,562 @@ function groupModelRows(rows) {
       return merged.sort(function (a, b) { return (b.billed || 0) - (a.billed || 0) })
     }
 
-var sharedModelColors = ['#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#a78bfa', '#06b6d4', '#ec4899', '#84cc16', '#f97316', '#14b8a6']
+var MODEL_FAMILY_PALETTES = {
+      deepseek: { dark: ['#4F8BFF', '#58C4F6', '#818CF8', '#38BDF8'], light: ['#2563EB', '#0284C7', '#4F46E5', '#0369A1'] },
+      claude:   { dark: ['#F59E0B', '#FB7185', '#F97316', '#FBBF24'], light: ['#D97706', '#E11D48', '#C2410C', '#B45309'] },
+      gemini:   { dark: ['#38BDF8', '#22D3EE', '#60A5FA', '#2DD4BF'], light: ['#0284C7', '#0891B2', '#2563EB', '#0D9488'] },
+      gpt:      { dark: ['#34D399', '#4ADE80', '#10B981', '#5EEAD4'], light: ['#059669', '#16A34A', '#047857', '#0F766E'] },
+      qwen:     { dark: ['#A78BFA', '#C084FC', '#E879F9', '#F472B6'], light: ['#7C3AED', '#9333EA', '#C026D3', '#DB2777'] },
+      glm:      { dark: ['#2DD4BF', '#5BC4BE', '#38BDF8', '#818CF8'], light: ['#0D9488', '#0F766E', '#0284C7', '#4F46E5'] },
+      other:    { dark: ['#60A5FA', '#A78BFA', '#34D399', '#F59E0B', '#FB7185', '#22D3EE', '#F472B6', '#84CC16'], light: ['#2563EB', '#7C3AED', '#059669', '#D97706', '#E11D48', '#0891B2', '#DB2777', '#65A30D'] },
+    }
+
+var sharedModelColors = MODEL_FAMILY_PALETTES.other.dark
+
+function detectModelFamily(name) {
+      var s = String(name || '').toLowerCase()
+      if (/deepseek/.test(s)) return 'deepseek'
+      if (/claude|anthropic|opus|sonnet|haiku/.test(s)) return 'claude'
+      if (/gemini|gemma/.test(s)) return 'gemini'
+      if (/gpt|openai|codex|\bo[134](?:-|\b)/.test(s)) return 'gpt'
+      if (/qwen|qwq/.test(s)) return 'qwen'
+      if (/glm|chatglm/.test(s)) return 'glm'
+      return 'other'
+    }
+
+function isLightUiMode() {
+      if (uiAppearanceState.theme === 'crystal') return true
+      if (uiAppearanceState.theme === 'obsidian' || uiAppearanceState.theme === 'warm') return false
+      try {
+        if (typeof document !== 'undefined') {
+          var body = document.body
+          var root = document.documentElement
+          if (body && typeof body.hasAttribute === 'function') {
+            if (body.hasAttribute('data-ds-dark-theme')) return false
+            if (root && typeof root.hasAttribute === 'function' && root.hasAttribute('data-ds-theme-source')) return true
+          }
+          if (root) {
+            var cls = String(root.className || '') + ' ' + String((body && body.className) || '')
+            if (/(?:^|\s)(?:light|theme-light|light-theme)(?:\s|$)/.test(cls)) return true
+          }
+        }
+      } catch (e) { /* ignore */ }
+      return false
+    }
 
 function sharedModelColor(name) {
       var key = sharedNormModelKey(name)
+      var family = detectModelFamily(key)
+      var bucket = MODEL_FAMILY_PALETTES[family] || MODEL_FAMILY_PALETTES.other
+      var list = isLightUiMode() ? bucket.light : bucket.dark
       var hash = 0
       for (var i = 0; i < key.length; i++) hash = ((hash * 31) + key.charCodeAt(i)) >>> 0
-      return sharedModelColors[hash % sharedModelColors.length]
+      return list[hash % list.length]
+    }
+
+var opticalVialSeq = 0
+
+function OpticalVial(props) {
+      var pctRaw = Number(props.pct)
+      var hasVal = Number.isFinite(pctRaw)
+      var pct = hasVal ? Math.max(0, Math.min(100, pctRaw)) : 0
+      var fillVisual = hasVal ? Math.max(8, Math.min(94, pct)) : 8
+      var sloshState = React.useState(false)
+      var slosh = sloshState[0], setSlosh = sloshState[1]
+      var timerRef = React.useRef(null)
+      var idRef = React.useRef(null)
+      if (!idRef.current) idRef.current = 'dshus-vial-clip-' + (++opticalVialSeq)
+      var clipId = idRef.current
+      var gradId = clipId + '-g'
+
+      React.useEffect(function () {
+        return function () { if (timerRef.current) clearTimeout(timerRef.current) }
+      }, [])
+
+      function triggerSlosh() {
+        setSlosh(false)
+        if (timerRef.current) clearTimeout(timerRef.current)
+        var fire = function () {
+          setSlosh(true)
+          timerRef.current = setTimeout(function () { setSlosh(false) }, 980)
+        }
+        if (typeof setTimeout === 'function') timerRef.current = setTimeout(fire, 16)
+        else fire()
+      }
+
+      var tone = props.tone || (pct >= 75 ? 'high' : pct >= 30 ? 'mid' : 'low')
+      var palette = tone === 'healthy' ? ['#10b981', '#34d399', '#6ee7b7']
+        : tone === 'warn' ? ['#d97706', '#f59e0b', '#fcd34d']
+        : tone === 'low' ? ['#dc2626', '#ef4444', '#fca5a5']
+        : tone === 'high' ? ['#6366f1', '#8b5cf6', '#c4b5fd']
+        : ['#2563eb', '#4f8bff', '#7dd3fc']
+      var surfaceY = 12 + (1 - fillVisual / 100) * 62
+      var displayText = props.valueText != null ? props.valueText : (hasVal ? Math.round(pct) + '%' : '—')
+
+      return React.createElement('button', {
+        type: 'button',
+        className: 'dshus-vial-wrap' + (props.compact ? ' dshus-vial-compact' : '') + (slosh ? ' dshus-vial-slosh' : ''),
+        style: { '--dshus-vial-tone': palette[1] },
+        onClick: triggerSlosh,
+        'aria-label': props.ariaLabel || ((props.caption || '') + ' ' + displayText),
+        'data-dshus-tip': props.tip,
+      },
+        React.createElement('svg', { className: 'dshus-vial-svg', viewBox: '0 0 44 82', 'aria-hidden': 'true' },
+          React.createElement('defs', null,
+            React.createElement('clipPath', { id: clipId },
+              React.createElement('rect', { x: 10.5, y: 8.5, width: 23, height: 67, rx: 11.5 }),
+            ),
+            React.createElement('linearGradient', { id: gradId, x1: '0', y1: '0', x2: '0', y2: '1' },
+              React.createElement('stop', { offset: '0%', stopColor: palette[2], stopOpacity: '0.96' }),
+              React.createElement('stop', { offset: '38%', stopColor: palette[1], stopOpacity: '0.88' }),
+              React.createElement('stop', { offset: '100%', stopColor: palette[0], stopOpacity: '0.94' }),
+            ),
+          ),
+          /* Glass body interior */
+          React.createElement('rect', { x: 9.5, y: 7.5, width: 25, height: 69, rx: 12.5, fill: 'rgba(15,23,42,0.22)', stroke: 'rgba(214,226,255,0.26)', strokeWidth: 1.2 }),
+          /* Clipped liquid column with meniscus wave & bubbles */
+          React.createElement('g', { clipPath: 'url(#' + clipId + ')' },
+            React.createElement('g', { className: 'dshus-vial-wave' },
+              React.createElement('path', {
+                d: 'M 4 ' + (surfaceY + 1).toFixed(1) + ' Q 13 ' + (surfaceY - 3).toFixed(1) + ', 22 ' + (surfaceY + 0.5).toFixed(1) + ' T 40 ' + (surfaceY + 1).toFixed(1) + ' L 40 80 L 4 80 Z',
+                fill: 'url(#' + gradId + ')',
+              }),
+              React.createElement('ellipse', { cx: 22, cy: (surfaceY + 0.8).toFixed(1), rx: 11, ry: 2.1, fill: palette[2], fillOpacity: '0.52' }),
+            ),
+            React.createElement('circle', { className: 'dshus-vial-bubble', cx: 16, cy: Math.min(70, surfaceY + 16).toFixed(1), r: 1.4, fill: '#ffffff' }),
+            React.createElement('circle', { className: 'dshus-vial-bubble', cx: 26, cy: Math.min(72, surfaceY + 24).toFixed(1), r: 1.1, fill: '#ffffff', style: { animationDelay: '0.35s' } }),
+            React.createElement('circle', { className: 'dshus-vial-bubble', cx: 21, cy: Math.min(68, surfaceY + 10).toFixed(1), r: 0.9, fill: '#ffffff', style: { animationDelay: '0.7s' } }),
+          ),
+          /* Specular vertical glass reflection */
+          React.createElement('rect', { x: 13.5, y: 12, width: 2.4, height: 58, rx: 1.2, fill: '#ffffff', fillOpacity: '0.24' }),
+          /* Graduation scale ticks */
+          React.createElement('line', { x1: 36, y1: 24, x2: 40, y2: 24, stroke: 'currentColor', strokeOpacity: '0.35', strokeWidth: 1 }),
+          React.createElement('line', { x1: 36, y1: 42, x2: 41, y2: 42, stroke: 'currentColor', strokeOpacity: '0.5', strokeWidth: 1.1 }),
+          React.createElement('line', { x1: 36, y1: 60, x2: 40, y2: 60, stroke: 'currentColor', strokeOpacity: '0.35', strokeWidth: 1 }),
+        ),
+        React.createElement('span', { className: 'dshus-vial-pct' }, displayText),
+        props.caption && React.createElement('span', { className: 'dshus-vial-cap' }, props.caption),
+      )
+    }
+
+function findPeakHourRange(byHour) {
+      if (!Array.isArray(byHour) || !byHour.length) return ''
+      var best = null
+      for (var i = 0; i < byHour.length; i++) {
+        var row = byHour[i]
+        var val = Number(row && row.billed) || 0
+        if (val > 0 && (!best || val > best.val)) best = { hour: Number(row.hour), val: val }
+      }
+      if (!best || !Number.isFinite(best.hour)) return ''
+      var pad = function (n) { return String(n).padStart(2, '0') }
+      return pad(best.hour) + ':00–' + pad((best.hour + 1) % 24) + ':00'
+    }
+
+function formatTokenMetaphor(tokens) {
+      var n = Number(tokens) || 0
+      if (n < 1200) return null
+      function fmtCount(val) {
+        return val >= 10 ? fmtExact(Math.round(val)) : Math.max(0.1, val).toFixed(1)
+      }
+      if (n < 400000) {
+        return { key: '你的 Token 消耗相当于 {count} 部《道德经》。', count: fmtCount(n / 8000), tip: t('按《道德经》约 5 千字（约 8 千 Token）估算') }
+      }
+      if (n < 25000000) {
+        return { key: '你的 Token 消耗相当于 {count} 部《史记》。', count: fmtCount(n / 700000), tip: t('按《史记》约 52 万字（约 70 万 Token）估算') }
+      }
+      if (n < 400000000) {
+        return { key: '你的 Token 消耗相当于 {count} 套《二十四史》。', count: fmtCount(n / 50000000), tip: t('按《二十四史》约 4000 万字（约 5000 万 Token）估算') }
+      }
+      if (n < 2500000000) {
+        return { key: '你的 Token 消耗相当于 {count} 套《永乐大典》。', count: fmtCount(n / 450000000), tip: t('按《永乐大典》约 3.7 亿字（约 4.5 亿 Token）估算') }
+      }
+      var sk = n / 1000000000
+      return { key: '你的 Token 消耗相当于 {count} 套《四库全书》。', count: sk >= 100 ? fmtExact(Math.round(sk)) : sk.toFixed(1), tip: t('按《四库全书》约 8 亿字（约 10 亿 Token）估算') }
+    }
+
+function TokenMetaphorLine(props) {
+      var metaphor = formatTokenMetaphor(props.totalTokens)
+      if (!metaphor) return null
+      return React.createElement('p', { className: 'dshus-metaphor', 'data-dshus-tip': metaphor.tip },
+        t(metaphor.key, { count: metaphor.count }))
+    }
+
+function modelElementMeta(name) {
+      var raw = String(name || '')
+      var family = detectModelFamily(raw)
+      if (family === 'deepseek') return { family: family, symbol: 'Ds', tone: '#4f8bff' }
+      if (family === 'claude') return { family: family, symbol: 'Cl', tone: '#f59e0b' }
+      if (family === 'gemini') return { family: family, symbol: 'Ge', tone: '#38bdf8' }
+      if (family === 'gpt') return { family: family, symbol: 'Gp', tone: '#34d399' }
+      if (family === 'qwen') return { family: family, symbol: 'Qw', tone: '#a78bfa' }
+      if (family === 'glm') return { family: family, symbol: 'Gl', tone: '#2dd4bf' }
+      if (/minimax/i.test(raw)) return { family: 'minimax', symbol: 'Mm', tone: '#fb7185' }
+      var clean = sharedModelDisplayName(raw).replace(/[^A-Za-z0-9]/g, '')
+      var sym = clean.length >= 2 ? clean.slice(0, 1).toUpperCase() + clean.slice(1, 2).toLowerCase() : (clean || 'Ai')
+      return { family: 'other', symbol: sym, tone: sharedModelColor(raw) }
+    }
+
+var pendingSettingsTab = null
+var settingsTabListeners = new Set()
+
+function openUsageSettings(preferredTab) {
+      var target = preferredTab || 'quota'
+      pendingSettingsTab = target
+      settingsTabListeners.forEach(function (fn) { try { fn(target) } catch (e) { /* ignore */ } })
+      var openedHost = false
+      try {
+        if (typeof document !== 'undefined') {
+          var clickUsageNav = function () {
+            var navBtn = document.querySelector('[data-dshus-nav-icon]')
+            if (!navBtn) {
+              var label = t('用量统计')
+              var btns = document.querySelectorAll('[data-shortcut-modal="settings"] nav button, dialog[open] nav button')
+              for (var i = 0; i < btns.length; i++) {
+                if (btns[i].textContent && btns[i].textContent.trim() === label) { navBtn = btns[i]; break }
+              }
+            }
+            if (navBtn && typeof navBtn.click === 'function') { navBtn.click(); return true }
+            return false
+          }
+          var existingDialog = document.querySelector('[data-shortcut-modal="settings"]')
+          if (existingDialog) {
+            openedHost = clickUsageNav()
+          } else {
+            var trigger = document.querySelector('button[data-shortcut="settings"], [data-testid="settings-button"]')
+            if (!trigger) {
+              var allBtns = document.querySelectorAll('aside button, nav button, footer button')
+              for (var j = 0; j < allBtns.length; j++) {
+                var txt = (allBtns[j].textContent || '').trim()
+                if (txt === '设置' || txt === 'Settings' || txt === '設定') { trigger = allBtns[j]; break }
+              }
+            }
+            if (trigger && typeof trigger.click === 'function') {
+              trigger.click()
+              openedHost = true
+              if (typeof setTimeout === 'function') setTimeout(clickUsageNav, 90)
+            }
+          }
+        }
+      } catch (e) { /* fallback to dashboard below */ }
+      if (!openedHost) setDashboardOpen(true)
+    }
+
+function resolveModelIconKey(name, provider) {
+      var s = String(name || '').toLowerCase()
+      var p = String(provider || '').toLowerCase()
+      function match(str) {
+        if (!str) return null
+        // Platforms and aggregators first: their labels also carry a vendor
+        // word ("Azure OpenAI", "Google Vertex", "Together Meta"), so a generic
+        // vendor rule would claim them before the platform has a chance.
+        if (/azure/.test(str)) return 'model_azure'
+        if (/vertex/.test(str)) return 'model_vertexai'
+        if (/bedrock|\baws\b/.test(str)) return 'model_bedrock'
+        if (/siliconcloud|siliconflow/.test(str)) return 'model_siliconcloud'
+        if (/huggingface|hugging-face/.test(str)) return 'model_huggingface'
+        if (/fireworks/.test(str)) return 'model_fireworks'
+        if (/cerebras/.test(str)) return 'model_cerebras'
+        if (/sambanova/.test(str)) return 'model_sambanova'
+        if (/deepinfra/.test(str)) return 'model_deepinfra'
+        if (/novita/.test(str)) return 'model_novita'
+        if (/baseten/.test(str)) return 'model_baseten'
+        if (/replicate/.test(str)) return 'model_replicate'
+        if (/\bpoe\b/.test(str)) return 'model_poe'
+        if (/\bppio\b/.test(str)) return 'model_ppio'
+        if (/\bgroq\b/.test(str)) return 'model_groq'
+        if (/together/.test(str)) return 'model_together'
+        if (/copilot/.test(str)) return 'model_copilot'
+        if (/arcee/.test(str)) return 'model_arcee'
+        if (/liquid/.test(str)) return 'model_liquid'
+        if (/microsoft|\bphi-?\d/.test(str)) return 'model_microsoft'
+        if (/\bnova\b/.test(str)) return 'model_nova'
+        if (/falcon|\btii\b/.test(str)) return 'model_tii'
+        if (/upstage|\bsolar\b/.test(str)) return 'model_upstage'
+        if (/granite|\bibm\b/.test(str)) return 'model_ibm'
+        if (/jamba|ai21/.test(str)) return 'model_ai21'
+        if (/modelscope/.test(str)) return 'model_modelscope'
+        if (/baichuan/.test(str)) return 'model_baichuan'
+        if (/internlm/.test(str)) return 'model_internlm'
+        if (/sensenova|sensechat/.test(str)) return 'model_sensenova'
+        if (/\bling\b|bailing|antgroup/.test(str)) return 'model_ling'
+        if (/longcat/.test(str)) return 'model_longcat'
+        if (/\bmimo\b|xiaomi/.test(str)) return 'model_mimo'
+        if (/skywork/.test(str)) return 'model_skywork'
+        if (/tiangong|skyreels/.test(str)) return 'model_tiangong'
+        // Vendor families.
+        if (/claude|anthropic|opus|sonnet|haiku/.test(str)) return 'model_claude'
+        if (/gemini|gemma|imagen|palm/.test(str)) return 'model_gemini'
+        if (/deepseek|\bdsv\d|\bds-/.test(str)) return 'model_deepseek'
+        if (/gpt|openai|codex|chatgpt|\bo[134](?:-|\b)|davinci/.test(str)) return 'model_openai'
+        if (/qwen|qwq|qvq|tongyi|dashscope|wan2|wanx|wanxiang|aliyun|alibaba|bailian/.test(str)) return 'model_qwen'
+        if (/glm|chatglm|zhipu|cogview|codegeex|\bz-ai\b/.test(str)) return 'model_glm'
+        if (/kimi|moonshot/.test(str)) return 'model_kimi'
+        if (/minimax|abab/.test(str)) return 'model_minimax'
+        if (/grok|\bxai\b|x-ai/.test(str)) return 'model_grok'
+        if (/llama|meta-llama|\bmeta\b/.test(str)) return 'model_meta'
+        if (/mistral|mixtral|codestral|pixtral|ministral|devstral|magistral/.test(str)) return 'model_mistral'
+        if (/doubao|seed-|bytedance|volc/.test(str)) return 'model_doubao'
+        if (/step-|stepfun/.test(str)) return 'model_stepfun'
+        if (/nvidia|nemotron/.test(str)) return 'model_nvidia'
+        if (/cohere|command-r|command-a/.test(str)) return 'model_cohere'
+        // HY4 / hy-4 are Hunyuan 4 short aliases used by relays; without this
+        // they fall through to the placeholder glyph.
+        if (/hunyuan|\bhy-?\d|混元|tencent/.test(str)) return 'model_hunyuan'
+        if (/\byi-|01-ai/.test(str)) return 'model_yi'
+        if (/sonar|perplexity/.test(str)) return 'model_perplexity'
+        if (/spark|xfyun|iflytek/.test(str)) return 'model_spark'
+        if (/ernie|wenxin|qianfan/.test(str)) return 'model_wenxin'
+        if (/google/.test(str)) return 'model_google'
+        if (/openrouter/.test(str)) return 'model_openrouter'
+        if (/ollama/.test(str)) return 'model_ollama'
+        return null
+      }
+      return match(s) || match(p) || resolveProviderIconKey(p, '')
+    }
+
+/**
+ * Provider marks are the exception, not the rule: the picker draws its plain
+ * cube for every provider it does not positively recognise. Only the bundled
+ * channel packs and the providers shipped inside DSH's own registry carry
+ * brand artwork; arbitrary relays and user-added endpoints stay on the cube.
+ * Model families resolve through resolveModelIconKey instead, so a model row
+ * never borrows a provider mark and vice versa.
+ */
+var PROVIDER_ICON_KEYS = {
+      /* channel packs shipped by the desktop app */
+      codearts: 'codearts',
+      buddy: 'buddy',
+      workbuddy: 'workbuddy',
+      qoder: 'qoder',
+      'qoder-cn': 'qoder-cn',
+      trae: 'trae',
+      cline: 'cline',
+      raccoon: 'raccoon',
+      zen: 'opencode',
+      opencode: 'opencode',
+      kilo: 'kilo',
+      lobsterai: 'lobsterai',
+      loomy: 'loomy',
+      /* providers bundled with DSH (pi-ai provider registry) */
+      'amazon-bedrock': 'model_bedrock',
+      'ant-ling': 'model_ling',
+      anthropic: 'model_claude',
+      azure: 'model_azure',
+      baseten: 'model_baseten',
+      cerebras: 'model_cerebras',
+      'cloudflare-ai-gateway': 'model_cloudflare',
+      'cloudflare-workers-ai': 'model_cloudflare',
+      deepseek: 'model_deepseek',
+      fireworks: 'model_fireworks',
+      'github-copilot': 'model_copilot',
+      google: 'model_google',
+      'google-vertex': 'model_vertexai',
+      groq: 'model_groq',
+      huggingface: 'model_huggingface',
+      'kimi-coding': 'model_kimi',
+      meta: 'model_meta',
+      minimax: 'model_minimax',
+      'minimax-cn': 'model_minimax',
+      mistral: 'model_mistral',
+      moonshotai: 'model_kimi',
+      'moonshotai-cn': 'model_kimi',
+      nvidia: 'model_nvidia',
+      openai: 'model_openai',
+      'openai-codex': 'model_openai',
+      'opencode-go': 'opencode',
+      openrouter: 'model_openrouter',
+      'qwen-token-plan': 'model_qwen',
+      'qwen-token-plan-cn': 'model_qwen',
+      'qwen-token-plan-individual': 'model_qwen',
+      together: 'model_together',
+      typesafe: 'model_typesafe',
+      'vercel-ai-gateway': 'model_vercel',
+      xai: 'model_grok',
+      xiaomi: 'model_mimo',
+      'xiaomi-token-plan-ams': 'model_mimo',
+      'xiaomi-token-plan-cn': 'model_mimo',
+      'xiaomi-token-plan-sgp': 'model_mimo',
+      zai: 'model_glm',
+      'zai-coding-cn': 'model_glm',
+      /* local runtimes keep the cube glyph: they are infrastructure, not brands */
+    }
+
+function resolveProviderIconKey(id, name) {
+      var raw = String(id || '').toLowerCase().trim()
+      if (!raw) return null
+      if (PROVIDER_ICON_KEYS[raw]) return PROVIDER_ICON_KEYS[raw]
+      // Channel ids are namespaced per account ("workbuddy-ai", "cline-pass"),
+      // so fold a trailing qualifier back onto the base id. Unknown providers
+      // deliberately fall through to the cube instead of guessing a brand.
+      var base = raw.replace(/[-_](?:ai|go|pass|global)$/, '')
+      if (base !== raw && PROVIDER_ICON_KEYS[base]) return PROVIDER_ICON_KEYS[base]
+      return null
+    }
+
+function ModelBrandIcon(props) {
+      var size = props.size || 15
+      var icons = typeof BRAND_ICONS !== 'undefined' ? BRAND_ICONS : null
+      var key = resolveModelIconKey(props.name, props.provider)
+      var src = icons && key ? icons[key] : null
+      var cls = 'dshus-model-icon' + (props.className ? ' ' + props.className : '')
+      if (src) {
+        return React.createElement('span', { className: cls, 'data-brand': key, 'aria-hidden': true },
+          React.createElement('img', { src: src, alt: '', width: size, height: size, draggable: false }))
+      }
+      var meta = modelElementMeta(props.name)
+      return React.createElement('span', { className: cls + ' dshus-model-icon-fallback', style: { '--rs2-fam-tone': meta.tone }, 'aria-hidden': true },
+        React.createElement('svg', { viewBox: '0 0 16 16', width: size, height: size, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' },
+          React.createElement('path', { d: 'M8 1.8L13.4 4.9V11.1L8 14.2L2.6 11.1V4.9L8 1.8Z' }),
+          React.createElement('path', { d: 'M2.6 4.9L8 8L13.4 4.9M8 8V14.2' })))
+    }
+
+function ProviderBrandIcon(props) {
+      var size = props.size || 16
+      var icons = typeof BRAND_ICONS !== 'undefined' ? BRAND_ICONS : null
+      var key = resolveProviderIconKey(props.id, props.name)
+      var src = icons && key ? icons[key] : null
+      var cls = 'rs2-prov-icon' + (props.className ? ' ' + props.className : '')
+      if (src) {
+        return React.createElement('span', { className: cls, 'data-brand': key, 'aria-hidden': true },
+          React.createElement('img', { src: src, alt: '', width: size, height: size, draggable: false }))
+      }
+      return React.createElement('span', { className: cls + ' rs2-prov-icon-cube', 'aria-hidden': true },
+        React.createElement('svg', { viewBox: '0 0 20 20', width: size, height: size, fill: 'none', stroke: 'currentColor', strokeWidth: 1.55, strokeLinecap: 'round', strokeLinejoin: 'round' },
+          React.createElement('path', { d: 'M10 2.4L16.6 6.2V13.8L10 17.6L3.4 13.8V6.2L10 2.4Z' }),
+          React.createElement('path', { d: 'M3.4 6.2L10 10L16.6 6.2M10 10V17.6' })))
+    }
+
+function entrySupportsVision(entry, meta) {
+      if (!entry || typeof entry !== 'object') return false
+      if (entry.vision === true || entry.supportsVision === true) return true
+      if (entry.vision === false || entry.supportsVision === false) return false
+      var caps = entry.capabilities
+      if (caps && typeof caps === 'object') {
+        if (caps.vision === true || caps.image === true || caps.images === true || caps.multimodal === true) return true
+        if (caps.vision === false || caps.image === false) return false
+      }
+      var mods = entry.inputModalities || entry.modalities
+      if (Array.isArray(mods)) {
+        return mods.some(function (m) { return /image|vision/i.test(String(m || '')) })
+      }
+      if (entry.input && typeof entry.input === 'object' && typeof entry.input.image === 'boolean') return entry.input.image
+      if (meta && Array.isArray(meta.inputModalities) && meta.inputModalities.length > 0) {
+        return meta.inputModalities.some(function (m) { return /image|vision/i.test(String(m || '')) })
+      }
+      var raw = (String(entry.id || '') + ' ' + String(entry.name || '')).toLowerCase()
+      return /\b(?:gpt-4o|gpt-4\.1|gpt-4\.5|gpt-5|gpt-6|o[34](?:-|\b)|gemini|claude-3|claude-4|claude-(?:sonnet|opus|haiku)|qwen[\w.-]*vl|qvq|glm-[\d.]+v|kimi-k2\.5|pixtral|llama-4|grok-2-vision|grok-[34]|doubao[\w.-]*vision|step-[\d.]+v)\b/.test(raw)
+    }
+
+function entryContextWindow(group, entry, metaMap) {
+      if (!entry || typeof entry !== 'object') return null
+      var meta = group && metaMap ? metaMap[group.id + ':' + entry.id] : null
+      var candidates = [
+        entry.context && entry.context.contextWindow,
+        entry.contextWindow,
+        entry.contextLength,
+        entry.context_length,
+        entry.maxContext,
+        entry.maxContextTokens,
+        entry.limits && entry.limits.context,
+        entry.capabilities && entry.capabilities.contextWindow,
+        meta && meta.contextWindow,
+      ]
+      for (var i = 0; i < candidates.length; i++) {
+        var n = Number(candidates[i])
+        if (Number.isFinite(n) && n > 0) return Math.trunc(n)
+      }
+      return null
+    }
+
+function formatContextWindow(tokens) {
+      var n = Number(tokens)
+      if (!Number.isFinite(n) || n <= 0) return ''
+      if (n >= 1000000) {
+        if (n % 1048576 === 0) return (n / 1048576) + 'M'
+        if (n % 1000000 === 0) return (n / 1000000) + 'M'
+        if (n >= 1024000 && n <= 1060000) return '1M'
+        return String(Math.round((n / 1000000) * 10) / 10).replace(/\.0$/, '') + 'M'
+      }
+      if (n >= 1000) {
+        if (n % 1024 === 0) return (n / 1024) + 'K'
+        if (n % 1000 === 0) return (n / 1000) + 'K'
+        return Math.round(n / 1000) + 'K'
+      }
+      return String(Math.trunc(n))
+    }
+
+function ModelFamilyGlyph(props) {
+      return React.createElement(ModelBrandIcon, { name: props.name, provider: props.provider, size: props.size || 15, className: 'rs2-family-glyph' })
+    }
+
+/**
+ * The provider flyout shows what a provider actually contains instead of an
+ * "API / 账号 / 本地" tag: one mark per distinct model family, in declaration
+ * order, so twenty DeepSeek aliases still collapse into a single icon.
+ */
+function providerModelMarks(group, limit) {
+      var models = Array.isArray(group && group.models) ? group.models : []
+      var seen = Object.create(null)
+      var out = []
+      for (var i = 0; i < models.length && out.length < limit; i++) {
+        var entry = models[i] || {}
+        var label = entry.name || entry.id || ''
+        var key = resolveModelIconKey(label, group && group.id) || 'model_unknown'
+        if (seen[key]) continue
+        seen[key] = true
+        out.push({ key: key, name: label })
+      }
+      return out
+    }
+
+function UsageInsightsRibbon(props) {
+      var overview = props.overview || null
+      var peakRange = findPeakHourRange(props.byHour)
+      var cacheRate = props.cacheHitRate != null ? props.cacheHitRate : (overview ? overview.cacheHitRate : null)
+      var items = []
+      if (overview && overview.currentStreak > 0) {
+        items.push(React.createElement('span', { key: 'streak', className: 'dshus-insight-item' },
+          t('连续活跃'), React.createElement('strong', null, t('{days} 天', { days: overview.currentStreak }))))
+      }
+      if (peakRange) {
+        items.push(React.createElement('span', { key: 'peak', className: 'dshus-insight-item' },
+          t('高峰时段'), React.createElement('strong', null, peakRange)))
+      }
+      if (props.showCache !== false && Number.isFinite(cacheRate)) {
+        items.push(React.createElement('span', { key: 'cache', className: 'dshus-insight-item' },
+          t('缓存命中'), React.createElement('strong', null, (cacheRate * 100).toFixed(1) + '%')))
+      }
+      if (props.showModel !== false && overview && overview.recentModel && overview.recentModel.model) {
+        items.push(React.createElement('span', { key: 'fav', className: 'dshus-insight-item' },
+          t('主力模型'), React.createElement('strong', null, overview.recentModel.model)))
+      }
+      if (!items.length) return null
+      var children = []
+      for (var i = 0; i < items.length; i++) {
+        if (i > 0) children.push(React.createElement('span', { key: 'sep-' + i, className: 'dshus-insight-sep', 'aria-hidden': 'true' }, '·'))
+        children.push(items[i])
+      }
+      return React.createElement('div', { className: 'dshus-insights' + (props.plain ? ' dshus-insights-plain' : '') + (props.className ? ' ' + props.className : ''), role: 'note' }, children)
+    }
+
+function EmptyState(props) {
+      return React.createElement('div', { className: 'dshus-empty' },
+        React.createElement('svg', { className: 'dshus-empty-icon', width: 28, height: 28, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', 'aria-hidden': true },
+          React.createElement('path', { d: 'M4 20h16M7 16v-5M12 16V7M17 16v-8' })),
+        React.createElement('b', null, props.text),
+        props.hint ? React.createElement('span', null, props.hint) : null,
+      )
+    }
+
+/** Placeholder blocks shown while the first stats response is still in flight. */
+function UsageSkeleton(props) {
+      var rows = props.rows || 5
+      var widths = [' w40', '', ' w70', '', ' w40']
+      var children = []
+      for (var i = 0; i < rows; i++) {
+        children.push(React.createElement('div', { key: 'sk' + i, className: 'dshus-skel' + widths[i % widths.length] }))
+      }
+      return React.createElement('div', { className: 'dshus-skeleton', 'aria-hidden': true }, children)
     }
 
 function Bars(props) {
@@ -936,6 +1616,14 @@ function Bars(props) {
       var byHour = props.byHour || []
       var colorOf = props.colorOf
       var daily = props.variant === 'daily'
+      // Legend focus: the model name (normalised) the legend has pinned. Matching
+      // segments stay vivid, every other model is dimmed — purely visual, the
+      // underlying series is untouched.
+      var focusKey = props.focusKey || ''
+      // The hourly chart gets more vertical room than the 30-day trend, whose
+      // thin columns read better in a shorter plot.
+      var PLOT_H = daily ? 150 : 200
+      var CALL_PAD = 6
 
       // ALL hooks run unconditionally, before any early return, so the hook
       // count stays identical whether the window has records or not.
@@ -950,7 +1638,10 @@ function Bars(props) {
       var tip = tipState[0]
       var setTip = tipState[1]
 
-      if (!hourModels || hourModels.length === 0) return React.createElement('div', { className: 'dshus-muted' }, t('窗口内没有记录'))
+      if (!hourModels || hourModels.length === 0) return React.createElement(EmptyState, {
+        text: t('窗口内没有记录'),
+        hint: daily ? t('发起一次对话后，这里会显示每日用量') : t('发起一次对话后，这里会显示每小时用量'),
+      })
 
       var showTip = function (e, index) {
         var x = e.clientX + 14
@@ -975,17 +1666,19 @@ function Bars(props) {
           React.createElement('div', { className: 'dshus-tip-name' }, t('{count} 次调用', { count: fmtExact(tipCalls) })),
           React.createElement('div', { className: 'dshus-tip-time' }, tipDayLabel + (daily ? t(' · 全天') : ' · ' + String(tipHour).padStart(2, '0') + ':00–' + String(tipHour).padStart(2, '0') + ':59')),
           React.createElement('div', { className: 'dshus-tip-row' },
-            React.createElement('span', { className: 'dshus-tip-swatch', style: { background: '#94a3b8' } }),
-            React.createElement('span', null, t('Token 用量')),
+            React.createElement('span', { className: 'dshus-tip-swatch', style: { background: 'color-mix(in srgb, currentColor 55%, transparent)' } }),
+            React.createElement('span', { className: 'dshus-tip-label' }, t('Token 用量')),
             React.createElement('strong', null, fmt(tipTokens)),
           ),
           tipModels.filter(function (mm) { return !daily || mm.key !== '__all__' }).map(function (mm) {
             // The daily trend lists models only: repeating the provider on every
             // row made the breakdown harder to scan than the model names.
             var label = daily ? mm.model : (mm.provider ? mm.provider + ' · ' + mm.model : mm.model)
+            var synthetic = mm.key === '__all__' || mm.key === '__rest__'
             return React.createElement('div', { className: 'dshus-tip-row', key: mm.key },
-              React.createElement('span', { className: 'dshus-tip-swatch', style: { background: colorOf ? colorOf(mm.key) : '#94a3b8' } }),
-              React.createElement('span', null, label),
+              synthetic ? null : React.createElement(ModelBrandIcon, { name: mm.model, provider: mm.provider, size: 13 }),
+              React.createElement('span', { className: 'dshus-tip-swatch', style: { background: colorOf ? colorOf(mm.key, mm.model) : '#94a3b8' } }),
+              React.createElement('span', { className: 'dshus-tip-label' }, label),
               React.createElement('strong', null, fmt(mm.billed || 0)),
             )
           }),
@@ -993,11 +1686,12 @@ function Bars(props) {
       }
 
       var max = 0
+      var peakIndex = -1
       for (var i = 0; i < hourModels.length; i++) {
         var tot = 0
         var ms = hourModels[i].models || []
         for (var j = 0; j < ms.length; j++) tot += ms[j].billed
-        if (tot > max) max = tot
+        if (tot > max) { max = tot; peakIndex = i }
       }
       // ---- Y轴可变刻度 + 虚线网格（nice 数算法：1/2/5 * 10^n，目标4段）----
       function getYScale(m) {
@@ -1043,12 +1737,13 @@ function Bars(props) {
         if (hourCallCount > maxCalls) maxCalls = hourCallCount
       }
       var callYMax = getYScale(maxCalls).yMax
-      var callY = function (calls) { return 6 + (1 - calls / callYMax) * 138 }
+      var callY = function (calls) { return CALL_PAD + (1 - calls / callYMax) * (PLOT_H - CALL_PAD * 2) }
       var callBaseline = callY(0)
       var callPoints = hourModels.map(function (item, i) {
         var calls = byHour[item.hour] ? Number(byHour[item.hour].calls) || 0 : 0
         return ((i + 0.5) * 10) + ',' + callY(calls)
       }).join(' ')
+      var callAreaPoints = '0,' + callBaseline + ' ' + callPoints + ' ' + (hourModels.length * 10) + ',' + callBaseline
       var yAxis = React.createElement('div', { className: 'dshus-yaxis' },
         ticks.map(function (v) {
           var top = yMax > 0 ? (1 - v / yMax) * 100 : 100
@@ -1071,14 +1766,16 @@ function Bars(props) {
         var h = yMax > 0 ? Math.round((tot / yMax) * 100) : 0
         var segs = ms.map(function (mm) {
           var sh = tot > 0 ? Math.round((mm.billed / tot) * 100) : 0
+          var segCls = 'dshus-bar-seg'
+          if (focusKey) segCls += sharedNormModelKey(mm.model || mm.key) === focusKey ? ' is-focus' : ' is-dim'
           return React.createElement('div', {
-            className: 'dshus-bar-seg',
+            className: segCls,
             key: mm.key,
-            style: { height: sh + '%', background: colorOf ? colorOf(mm.key) : undefined },
+            style: { height: sh + '%', '--c': colorOf ? colorOf(mm.key, mm.model) : undefined },
           })
         })
         var bar = React.createElement('div', {
-          className: 'dshus-bar',
+          className: 'dshus-bar' + (!daily && index === peakIndex ? ' is-peak' : ''),
           // Zero-usage hours keep the grid slot but render no visible bar.
           style: empty
             ? { height: 0, minHeight: 0, background: 'transparent' }
@@ -1091,6 +1788,14 @@ function Bars(props) {
             : (item.hour % 3 === 0 || item.hour === 23 ? item.hour : '')),
         )
       })
+      // The busiest hour of the day carries its own value, so the eye can find
+      // the peak without hovering every column.
+      var peakLabel = !daily && peakIndex >= 0 && max > 0
+        ? React.createElement('div', {
+          className: 'dshus-peak-label',
+          style: { left: ((peakIndex + 0.5) / hourModels.length * 100) + '%', top: Math.max(10, (1 - max / yMax) * 100) + '%' },
+        }, t('峰值 {peak}', { peak: fmt(max) }))
+        : null
       var callDots = hourModels.map(function (item, i) {
         var calls = byHour[item.hour] ? Number(byHour[item.hour].calls) || 0 : 0
         if (calls === 0) return null
@@ -1117,19 +1822,21 @@ function Bars(props) {
         })
       })
       return React.createElement('div', null,
-        React.createElement('div', { className: 'dshus-bars-wrap' },
+        React.createElement('div', { className: 'dshus-bars-wrap', style: { '--dshus-plot-h': PLOT_H + 'px' } },
           yAxis,
           React.createElement('div', { className: 'dshus-chart-area' },
             grid,
             React.createElement('div', { className: 'dshus-bars' },
               React.createElement('div', { className: 'dshus-bars-content', ref: barsRef },
                 columns,
-                React.createElement('svg', { className: 'dshus-call-line', viewBox: '0 0 ' + hourModels.length * 10 + ' 150', preserveAspectRatio: 'none', 'aria-hidden': true },
+                React.createElement('svg', { className: 'dshus-call-line', viewBox: '0 0 ' + hourModels.length * 10 + ' ' + PLOT_H, preserveAspectRatio: 'none', 'aria-hidden': true },
                   React.createElement('g', { className: 'dshus-call-path', style: { transformOrigin: '0 ' + callBaseline + 'px', transform: grown ? 'scaleY(1)' : 'scaleY(0)' } },
-                    React.createElement('polyline', { points: callPoints, fill: 'none', stroke: '#3b82f6', strokeWidth: 2, vectorEffect: 'non-scaling-stroke' }),
+                    React.createElement('polygon', { className: 'dshus-call-area', points: callAreaPoints }),
+                    React.createElement('polyline', { points: callPoints, fill: 'none', style: { stroke: 'var(--dshus-accent, #3b82f6)' }, strokeWidth: 2, vectorEffect: 'non-scaling-stroke' }),
                   ),
                 ),
                 callDots,
+                peakLabel,
                 tip !== null && React.createElement('div', { className: 'dshus-hover-line', style: { left: ((tip.index + 0.5) / hourModels.length * 100) + '%' } }),
                 React.createElement('div', { className: 'dshus-hour-hit-area', role: 'grid', 'aria-label': daily ? t('每日Token用量与调用次数') : t('今日每小时用量与调用次数'), onMouseLeave: hideTip }, hitAreas),
               ),
@@ -1165,13 +1872,13 @@ function DailyTrend(props) {
       // Merged rows are keyed "by-model:<name>", which the provider-keyed colour
       // lookup does not know, so resolve those from the shared model palette.
       // The key never varies across days, so a model keeps one colour chart-wide.
-      var trendColorOf = function (key) {
-        if (key.indexOf('by-model:') !== 0) return props.colorOf(key)
+      var trendColorOf = function (key, model) {
+        if (key.indexOf('by-model:') !== 0) return props.colorOf(key, model)
         return sharedModelColor(key.slice('by-model:'.length))
       }
       // A fresh chart instance restarts the grow-in animation for every day
       // when switching between seven and thirty days.
-      return React.createElement(Bars, { key: props.period, hourModels: dayModels, byHour: dayTotals, colorOf: trendColorOf, variant: 'daily' })
+      return React.createElement(Bars, { key: props.period, hourModels: dayModels, byHour: dayTotals, colorOf: trendColorOf, variant: 'daily', focusKey: props.focusKey })
     }
 
 var DONUT_COLORS = sharedModelColors
@@ -1191,10 +1898,10 @@ function Donut(props) {
       var tipKey = tipKeyState[0]
       var setTipKey = tipKeyState[1]
 
-      if (byModel.length === 0) return React.createElement('div', { className: 'dshus-muted' }, t('没有按模型聚合的数据'))
+      if (byModel.length === 0) return React.createElement(EmptyState, { text: t('没有按模型聚合的数据') })
       var total = 0
       for (var i = 0; i < byModel.length; i++) total += byModel[i].billed
-      if (!(total > 0)) return React.createElement('div', { className: 'dshus-muted' }, t('没有按模型聚合的数据'))
+      if (!(total > 0)) return React.createElement(EmptyState, { text: t('没有按模型聚合的数据') })
 
       // Keep the chart readable: top 8 models + "其他" for the rest.
       var show = byModel.slice(0, 8)
@@ -1275,6 +1982,7 @@ function Donut(props) {
           onClick: m.key !== '__rest__' && onSelect ? function () { onSelect(m.key) } : undefined,
         },
           React.createElement('span', { className: 'dshus-donut-dot', style: { background: colorOf ? colorOf(m.key) : DONUT_COLORS[idx % DONUT_COLORS.length] } }),
+          m.key !== '__rest__' ? React.createElement(ModelBrandIcon, { name: m.model, provider: m.provider, size: 14 }) : null,
           React.createElement('span', { className: 'dshus-donut-name' }, label),
           React.createElement('span', { className: 'dshus-donut-pct' }, formatPct(pct)),
           React.createElement('span', { className: 'dshus-donut-val' }, fmt(m.billed)),
@@ -1459,6 +2167,7 @@ function ProviderQuotasPanel(props) {
         }
         var cards = []
         var windowRows = []
+        var minWindowPct = null
         metrics.forEach(function (metric, index) {
           var isWindow = metric.kind === 'window'
           var pct = isWindow ? Math.max(0, Math.min(100, Number(metric.remainingPercent))) : null
@@ -1466,7 +2175,9 @@ function ProviderQuotasPanel(props) {
           var remaining = Number(metric.remaining)
           var hasRatio = isWindow || (Number.isFinite(total) && total > 0 && Number.isFinite(remaining))
           if (!isWindow && hasRatio) pct = Math.max(0, Math.min(100, remaining / total * 100))
-          var color = pct === null || pct >= 30 ? '#22c55e' : pct >= 10 ? '#f59e0b' : '#ef4444'
+          if (isWindow && Number.isFinite(pct)) minWindowPct = minWindowPct === null ? pct : Math.min(minWindowPct, pct)
+          var tone = pct === null || pct >= 30 ? 'healthy' : pct >= 10 ? 'warn' : 'low'
+          var color = tone === 'healthy' ? '#22c55e' : tone === 'warn' ? '#f59e0b' : '#ef4444'
           var symbol = metric.currency === 'CNY' ? '¥' : metric.currency === 'USD' ? '$' : ''
           var value = isWindow ? Math.round(pct) + '%' : symbol + remaining.toFixed(2)
           var detail = isWindow && Number.isFinite(total) && total > 0 && Number.isFinite(remaining)
@@ -1487,7 +2198,7 @@ function ProviderQuotasPanel(props) {
                 'aria-valuemax': 100,
                 'aria-valuenow': pct,
                 'aria-valuetext': t('剩余 {value}', { value: value }) + (detail ? '，' + detail : '') + (reset ? '，' + reset : ''),
-              }, React.createElement('div', { className: 'dshus-go-fill', style: { width: pct + '%', background: color } })),
+              }, React.createElement('div', { className: 'dshus-go-fill', 'data-tone': tone, style: { width: pct + '%', background: color } })),
               React.createElement('span', { className: 'dshus-quota-pct', style: { color: color }, 'data-dshus-tip': t('剩余 {value}', { value: formatPct(pct) }) }, value),
               React.createElement('span', { className: 'dshus-quota-reset', 'data-dshus-tip': metric.resetAt ? t('重置时间：{time}', { time: fmtFetched(metric.resetAt) }) : undefined }, reset),
             ))
@@ -1498,7 +2209,7 @@ function ProviderQuotasPanel(props) {
             React.createElement('div', { className: 'v', style: { color: isWindow ? color : undefined } }, value),
             React.createElement('div', { className: 'k' }, quotaLabel(metric.label, quota.custom)),
             hasRatio && React.createElement('div', { className: 'dshus-go-track' },
-              React.createElement('div', { className: 'dshus-go-fill', style: { width: pct + '%', background: color } }),
+              React.createElement('div', { className: 'dshus-go-fill', 'data-tone': tone, style: { width: pct + '%', background: color } }),
             ),
             (detail || metric.resetAt) && React.createElement('div', { className: 'dshus-go-foot' },
               React.createElement('span', null, detail),
@@ -1523,9 +2234,12 @@ function ProviderQuotasPanel(props) {
             ),
           )
         }
+        var cardHealth = minWindowPct === null ? null : minWindowPct >= 30 ? 'healthy' : minWindowPct >= 10 ? 'warn' : 'low'
+        var cardHealthText = cardHealth === 'healthy' ? t('充裕') : cardHealth === 'warn' ? t('余量偏紧') : cardHealth === 'low' ? t('额度偏低') : ''
         return React.createElement('div', { key: quota.provider, className: 'dshus-module' },
           React.createElement('div', { className: 'dshus-quota-heading' },
             React.createElement('h3', null, t(quota.name)),
+            cardHealth && React.createElement('span', { className: 'dshus-health-pill', 'data-health': cardHealth }, cardHealthText),
             fetchedLine,
             refreshIconButton(function () { load(true, quota.provider) }, loading, t('刷新 {name} 配额', { name: t(quota.name) }), false),
           ),
@@ -1533,9 +2247,49 @@ function ProviderQuotasPanel(props) {
           windowRows.length > 0 && React.createElement('div', { className: 'dshus-quota-rows' }, windowRows),
         )
       }
+      var allWindowPcts = []
+      var lowestPool = null
+      quotas.forEach(function (quota) {
+        ;(Array.isArray(quota.metrics) ? quota.metrics : []).forEach(function (metric) {
+          if (metric && metric.kind === 'window' && Number.isFinite(Number(metric.remainingPercent))) {
+            var p = Math.max(0, Math.min(100, Number(metric.remainingPercent)))
+            allWindowPcts.push(p)
+            if (!lowestPool || p < lowestPool.pct) lowestPool = { pct: p, name: t(quota.name), label: quotaLabel(metric.label, quota.custom) }
+          }
+        })
+      })
+      var quotaVialSummary = null
+      if (allWindowPcts.length > 0 && lowestPool) {
+        var avgPct = allWindowPcts.reduce(function (sum, v) { return sum + v }, 0) / allWindowPcts.length
+        var overallHealth = lowestPool.pct >= 30 ? 'healthy' : lowestPool.pct >= 10 ? 'warn' : 'low'
+        var overallLabel = overallHealth === 'healthy' ? t('充裕') : overallHealth === 'warn' ? t('余量偏紧') : t('额度偏低')
+        quotaVialSummary = React.createElement('section', { className: 'dshus-quota-summary-card', 'aria-label': t('配额水位') },
+          React.createElement(OpticalVial, {
+            pct: lowestPool.pct,
+            tone: overallHealth,
+            compact: true,
+            caption: t('最低余量'),
+            ariaLabel: t('配额水位') + ' ' + Math.round(lowestPool.pct) + '%',
+            tip: lowestPool.name + ' · ' + lowestPool.label + ' ' + formatPct(lowestPool.pct),
+          }),
+          React.createElement('div', { className: 'dshus-quota-summary-body' },
+            React.createElement('div', { className: 'dshus-quota-summary-head' },
+              React.createElement('div', { className: 'dshus-quota-summary-title' }, t('配额池水位')),
+              React.createElement('span', { className: 'dshus-health-pill', 'data-health': overallHealth }, overallLabel),
+            ),
+            React.createElement('div', { className: 'dshus-quota-summary-meta' },
+              t('已监测 {count} 个周期窗口 · 平均剩余 {avg} · 最低 {min}', {
+                count: allWindowPcts.length,
+                avg: Math.round(avgPct) + '%',
+                min: lowestPool.name + ' ' + Math.round(lowestPool.pct) + '%',
+              }),
+            ),
+          ),
+        )
+      }
       return React.createElement('div', { className: 'dshus-provider-panels', 'data-empty-label': t('已配置供应商的可读取配额会显示在这里') },
         resource.error && React.createElement('div', { className: 'dshus-error', role: 'alert' }, uiError(resource.error)),
-        quotas.filter(isDeepSeek).map(renderQuota), props.children, others.map(renderQuota))
+        quotas.filter(isDeepSeek).map(renderQuota), props.children, others.map(renderQuota), quotaVialSummary)
     }
 
 function AccountQuotasPanel(props) {
@@ -1834,7 +2588,8 @@ function ControlsPanel(props) {
   // Read the host setting before enabling the selector.
   var advancedModelSelect = settings.advancedModelSelect === true
   var seatColor = seatNormalizeColor(settings.modelSeatColor)
-  var modelReasoning = settings.modelReasoning !== false
+  var uiTheme = uiNormalizeTheme(settings.uiTheme)
+  var uiAccent = uiNormalizeAccent(settings.uiAccent)
   var providersState = React.useState([])
   var providers = providersState[0], setProviders = providersState[1]
   var providerState = React.useState('')
@@ -2058,9 +2813,6 @@ function ControlsPanel(props) {
   // Their accessible names identify the groups without visible headings.
   var modelCard = React.createElement('section', { className: 'dshus-control-section', 'aria-label': t('模型功能') },
         React.createElement('div', { className: 'dshus-setting-row' },
-          React.createElement('span', { className: 'dshus-setting-label' }, t('模型推理强度')),
-          switchButton(t('模型推理强度'), modelReasoning, function () { save({ modelReasoning: !modelReasoning }) })),
-        React.createElement('div', { className: 'dshus-setting-row' },
           React.createElement('span', { className: 'dshus-setting-label' }, t('高级模型选择器')),
           React.createElement('div', { className: 'dshus-setting-tail' },
             // The palette only matters while the advanced selector is enabled,
@@ -2104,6 +2856,35 @@ function ControlsPanel(props) {
   )
   var displayCard = React.createElement('section', { className: 'dshus-control-section', 'aria-label': t('用量展示') },
         React.createElement('div', { className: 'dshus-setting-row' },
+          React.createElement('span', { className: 'dshus-setting-label' }, t('外观皮肤')),
+          React.createElement('div', { className: 'dshus-theme-pills', role: 'group', 'aria-label': t('外观皮肤') },
+            UI_THEME_CHOICES.map(function (themeId) {
+              return React.createElement('button', {
+                key: themeId,
+                type: 'button',
+                className: 'dshus-theme-pill',
+                'aria-pressed': uiTheme === themeId,
+                disabled: !props.ready || saving,
+                onClick: function () { uiApplyAppearance(themeId, undefined); save({ uiTheme: themeId }, '已更新外观皮肤') },
+              }, t(UI_THEME_LABELS[themeId]))
+            }))),
+        React.createElement('div', { className: 'dshus-setting-row' },
+          React.createElement('span', { className: 'dshus-setting-label' }, t('强调色')),
+          React.createElement('div', { className: 'dshus-accent-swatches', role: 'group', 'aria-label': t('强调色') },
+            UI_ACCENT_CHOICES.map(function (choice) {
+              return React.createElement('button', {
+                key: choice.name,
+                type: 'button',
+                className: 'dshus-accent-swatch',
+                style: { '--dshus-swatch-bg': choice.swatch },
+                'aria-label': t(UI_ACCENT_LABELS[choice.name]),
+                'aria-pressed': uiAccent === choice.name,
+                'data-dshus-tip': t(UI_ACCENT_LABELS[choice.name]),
+                disabled: !props.ready || saving,
+                onClick: function () { uiApplyAppearance(undefined, choice.name); save({ uiAccent: choice.name }, '已更新强调色') },
+              })
+            }))),
+        React.createElement('div', { className: 'dshus-setting-row' },
           React.createElement('span', { className: 'dshus-setting-label' }, t('模型明细与分布')),
           switchButton(t('模型明细与分布'), settings.showModelDetails, function () { save({ showModelDetails: !settings.showModelDetails }) })),
         React.createElement('div', { className: 'dshus-setting-row' },
@@ -2121,6 +2902,20 @@ function ControlsPanel(props) {
         React.createElement('div', { className: 'dshus-setting-row' },
           React.createElement('span', { className: 'dshus-setting-label' }, t('模型检测')),
           switchButton(t('模型检测'), settings.showModelDetection === true, function () { save({ showModelDetection: settings.showModelDetection !== true }) })),
+        React.createElement('div', { className: 'dshus-setting-row' },
+          React.createElement('span', { className: 'dshus-setting-label' }, t('新会话主页概览')),
+          switchButton(t('新会话主页概览'), settings.showHomeCard !== false, function () {
+            var next = settings.showHomeCard === false
+            homeHeroSyncEnabled(next)
+            save({ showHomeCard: next })
+          })),
+        React.createElement('div', { className: 'dshus-setting-row' },
+          React.createElement('span', { className: 'dshus-setting-label' }, t('新会话游动鲸鱼')),
+          switchButton(t('新会话游动鲸鱼'), settings.showHeroWhale !== false, function () {
+            var next = settings.showHeroWhale === false
+            heroWhaleSyncEnabled(next)
+            save({ showHeroWhale: next })
+          })),
   )
   // The model-access view supplies its gateway cell as a slot. Rendering
   // every card here avoids an effect-based handoff that requires this panel
@@ -2374,6 +3169,13 @@ function DetectionPanel(props) {
             React.createElement('h3', { 'data-dshus-tip': historical ? t('历史结果，仅对应下方列出的模型和参数。') : undefined }, t(historical ? '上次检测结果' : '检测结果')),
             React.createElement('span', { className: 'dshus-detection-verdict', 'data-verdict': summary.verdict, role: 'status', 'data-dshus-tip': reason ? t(reason) : undefined }, t(titles[summary.verdict] || '无法判定'))),
           React.createElement('p', { className: 'dshus-detection-subject' }, job.selection.model, ' · ', providerName ? providerName.name : job.selection.provider),
+          candidates.length > 0 && React.createElement('div', { className: 'dshus-detection-telemetry' },
+            React.createElement('span', { className: 'dshus-detection-route' },
+              job.selection.model,
+              React.createElement('span', { className: 'dshus-detection-arrow', 'aria-hidden': 'true' }, '→'),
+              candidates[0].name),
+            React.createElement('span', null, t('有效样本 {valid} / {total}', { valid: validSamples, total: totalRequests })),
+            job.usageReported && jobTokens > 0 && React.createElement('span', null, fmt(jobTokens) + ' tok')),
           showReason && React.createElement('p', { className: 'dshus-detection-reason', 'data-tone': summary.reason === 'cancelled' ? 'muted' : 'warn' }, t(reason)),
           candidates.length > 0 && React.createElement('div', { className: 'dshus-detection-headline' },
             React.createElement('div', { className: 'dshus-detection-candidate' },
@@ -2485,6 +3287,7 @@ function TokenSpeedRanking(props) {
       var speeds = (props.speeds || []).filter(function (item) { return Number.isFinite(item.tokensPerSecond) && item.tokensPerSecond >= 0 && item.samples > 0 })
         .slice().sort(function (a, b) { return b.tokensPerSecond - a.tokensPerSecond || b.samples - a.samples || String(a.key).localeCompare(String(b.key)) })
       var visible = expanded ? speeds : speeds.slice(0, 8)
+      var maxTps = speeds.length > 0 ? Math.max(1, speeds[0].tokensPerSecond || 1) : 1
       return React.createElement('section', { className: 'dshus-module dshus-speed-module', 'aria-labelledby': 'dshus-speed-heading' },
         React.createElement('h3', { id: 'dshus-speed-heading' }, t('token输出速度')),
         speeds.length > 0 && React.createElement('div', { className: 'dshus-speed-head' },
@@ -2494,10 +3297,16 @@ function TokenSpeedRanking(props) {
         speeds.length ? React.createElement('ol', { className: 'dshus-speed-list' }, visible.map(function (item, index) {
           var tps = item.tokensPerSecond >= 10 ? String(Math.round(item.tokensPerSecond)) : String(Math.round(item.tokensPerSecond * 10) / 10)
           var ttft = Number.isFinite(item.averageTtftMs) && item.averageTtftMs >= 0 ? (item.averageTtftMs / 1000).toFixed(1) : '—'
+          var speedPct = Math.max(4, Math.min(100, (item.tokensPerSecond / maxTps) * 100))
           return React.createElement('li', { key: item.key, className: 'dshus-speed-row', 'data-model-key': item.key },
             React.createElement('span', { className: 'dshus-speed-rank', 'aria-hidden': true }, index + 1),
-            React.createElement('div', { className: 'dshus-speed-model' }, item.model,
-              React.createElement('div', { className: 'dshus-speed-meta' }, item.provider)),
+            React.createElement('div', { className: 'dshus-speed-model' },
+              React.createElement('div', { className: 'dshus-speed-model-head' },
+                React.createElement(ModelBrandIcon, { name: item.model, provider: item.provider, size: 15 }),
+                React.createElement('span', null, item.model)),
+              React.createElement('div', { className: 'dshus-speed-meta' }, item.provider),
+              React.createElement('div', { className: 'dshus-speed-bar', 'aria-hidden': 'true' },
+                React.createElement('span', { style: { width: speedPct.toFixed(1) + '%' } }))),
             React.createElement('div', { className: 'dshus-speed-value', 'aria-label': 'TPS: ' + tps + ' tok/s', 'data-dshus-tip': t('{tokens} 个输出 Token · {seconds} 秒', { tokens: fmtExact(item.outputTokens), seconds: (item.outputMs / 1000).toFixed(3) }) }, tps),
             React.createElement('div', { className: 'dshus-speed-value', 'aria-label': 'TTFT: ' + ttft + (ttft === '—' ? '' : ' s'), 'data-dshus-tip': t(ttft === '—' ? '暂无 TTFT 数据' : '平均首 Token 耗时') }, ttft))
         })) : React.createElement('p', { className: 'dshus-muted', role: 'status' }, t(props.loading ? '加载中…' : '暂无速度数据')),
@@ -2594,12 +3403,14 @@ function LogsPanel(props) {
       var errorState = React.useState('')
       var error = errorState[0], setError = errorState[1]
       var requestRef = React.useRef(0)
+      var sessionFilter = props.sessionFilter && props.sessionFilter.id ? props.sessionFilter : null
+      var sessionId = sessionFilter ? sessionFilter.id : ''
 
-      function load(fresh, nextPage, nextProvider, nextModel, nextPageSize) {
+      function load(fresh, nextPage, nextProvider, nextModel, nextPageSize, nextSession) {
         var request = ++requestRef.current
         setLoading(true)
         setError('')
-        api.logs({ provider: nextProvider, model: nextModel, page: nextPage, pageSize: nextPageSize, fresh: fresh })
+        api.logs({ provider: nextProvider, model: nextModel, session: nextSession || '', page: nextPage, pageSize: nextPageSize, fresh: fresh })
           .then(function (body) {
             if (request !== requestRef.current) return
             setData(body)
@@ -2613,9 +3424,9 @@ function LogsPanel(props) {
       }
       React.useEffect(function () {
         if (!active) return
-        load(false, page, provider, model, pageSize)
+        load(false, page, provider, model, pageSize, sessionId)
         // eslint-disable-next-line react-hooks/exhaustive-deps
-      }, [active, page, provider, model, pageSize])
+      }, [active, page, provider, model, pageSize, sessionId])
 
       var providers = (data && data.providers) || []
       var models = (data && data.models) || []
@@ -2647,8 +3458,14 @@ function LogsPanel(props) {
             options: [10, 20, 50, 100].map(function (size) { return { value: size, name: t('{count} 条/页', { count: size }) } }),
             onChange: function (value) { setPage(1); setPageSize(Number(value)) },
           }),
+          sessionFilter && React.createElement('span', { className: 'dshus-filter-chip' },
+            React.createElement('span', { className: 'dshus-filter-chip-text', 'data-dshus-tip': sessionFilter.id }, t('会话筛选：{name}', { name: sessionFilter.label || sessionFilter.id })),
+            typeof props.onClearSessionFilter === 'function' && React.createElement('button', {
+              type: 'button', className: 'dshus-filter-chip-x', 'aria-label': t('清除筛选'),
+              onClick: function () { setPage(1); props.onClearSessionFilter() },
+            }, '×')),
           React.createElement('span', { className: 'dshus-muted' }, t('共 {count} 条', { count: data ? data.total : 0 })),
-          refreshIconButton(function () { load(true, page, provider, model, pageSize) }, loading, t('刷新请求日志'), true),
+          refreshIconButton(function () { load(true, page, provider, model, pageSize, sessionId) }, loading, t('刷新请求日志'), true),
         ),
         error && React.createElement('div', { className: 'dshus-error', role: 'alert' }, uiError(error)),
         React.createElement('div', { className: 'dshus-table-wrap' },
@@ -2656,7 +3473,7 @@ function LogsPanel(props) {
             logTableHead(),
             React.createElement('tbody', null,
               rowEls.length > 0 ? rowEls : data && React.createElement('tr', null,
-                React.createElement('td', { colSpan: 10, style: { textAlign: 'center', color: 'var(--dsw-alias-label-tertiary, #6b7280)', padding: '16px 0' } }, t('暂无请求记录')),
+                React.createElement('td', { colSpan: 10, className: 'dshus-table-empty' }, t('暂无请求记录')),
               ),
             ),
           ),
@@ -3059,16 +3876,25 @@ function DayRangePicker(props) {
               React.createElement('button', { type: 'button', className: 'dshus-btn dshus-btn-primary', onClick: confirm }, t('确定'))))))
     }
 
+function dashboardAddCost(total, amount) {
+      return Number.isFinite(amount) ? (total || 0) + amount : total
+    }
+
+function dashboardCostNote(totals) {
+      if (totals && totals.cost === null) return t('请在价格表中补充单价')
+      return totals && totals.unpricedCalls ? t('仅统计已定价请求') : t('按价格表折算')
+    }
+
 function dashboardMetricValue(point, metric) {
       if (metric === 'calls') return Number(point.calls) || 0
       if (metric === 'billed') return Number(point.billed) || 0
       if (metric === 'cache') return typeof point.cacheHitRate === 'number' ? point.cacheHitRate * 100 : null
-      return Number(point.cost) || 0
+      return Number.isFinite(point.cost) ? point.cost : null
     }
 
 function dashboardMetricText(point, metric) {
       var value = dashboardMetricValue(point, metric)
-      if (value === null) return '—'
+      if (value === null) return metric === 'cost' ? t('未定价') : '—'
       if (metric === 'calls') return fmtExact(value)
       if (metric === 'billed') return fmt(value) + ' Token'
       if (metric === 'cache') return value.toFixed(1) + '%'
@@ -3124,10 +3950,10 @@ function dashboardPointModels(point, metric) {
         if (index[id] === undefined) {
           index[id] = merged.length
           merged.push({ key: 'by-model:' + id, provider: '', model: sharedModelDisplayName(entry.model || entry.key),
-            cost: 0, billed: 0, calls: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 })
+            cost: null, billed: 0, calls: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 })
         }
         var row = merged[index[id]]
-        row.cost += entry.cost || 0
+        row.cost = dashboardAddCost(row.cost, entry.cost)
         row.billed += entry.billed || 0
         row.calls += entry.calls || 0
         row.inputTokens += entry.inputTokens || 0
@@ -3159,10 +3985,10 @@ function dashboardPointGroups(point, metric, group) {
         if (index[id] === undefined) {
           index[id] = merged.length
           merged.push({ key: 'by-provider:' + id, provider: id, model: id,
-            cost: 0, billed: 0, calls: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 })
+            cost: null, billed: 0, calls: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 })
         }
         var row = merged[index[id]]
-        row.cost += entry.cost || 0
+        row.cost = dashboardAddCost(row.cost, entry.cost)
         row.billed += entry.billed || 0
         row.calls += entry.calls || 0
         row.inputTokens += entry.inputTokens || 0
@@ -3183,25 +4009,92 @@ function dashboardGroupColor(entry, group) {
     }
 
 /**
+ * Model ranking rows folded to one row per model name — the same fold the
+ * chart's by-model stack uses, so a model served by several providers is one
+ * row instead of one row per provider. Each row keeps its per-provider parts
+ * for the expanded breakdown, and the raw cache triple keeps the merged hit
+ * rate exact instead of averaging per-provider rates.
+ */
+function dashboardMergedModelRows(source) {
+      var merged = []
+      var index = Object.create(null)
+      for (var i = 0; i < source.length; i++) {
+        var r = source[i]
+        var id = sharedNormModelKey(r.model || r.key)
+        var row = index[id]
+        if (row === undefined) {
+          row = {
+            key: 'by-model:' + id, provider: r.provider, model: sharedModelDisplayName(r.model || r.key),
+            providers: [], parts: [],
+            cost: null, billed: 0, calls: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+            days: Object.create(null),
+          }
+          index[id] = row
+          merged.push(row)
+        }
+        row.cost = dashboardAddCost(row.cost, r.cost)
+        row.billed += Number(r.billed) || 0
+        row.calls += Number(r.calls) || 0
+        row.inputTokens += Number(r.inputTokens) || 0
+        row.cacheReadTokens += Number(r.cacheReadTokens) || 0
+        row.cacheWriteTokens += Number(r.cacheWriteTokens) || 0
+        if (r.provider && row.providers.indexOf(r.provider) === -1) row.providers.push(r.provider)
+        row.parts.push({
+          key: r.key, provider: r.provider, model: r.model || r.key,
+          cost: Number.isFinite(r.cost) ? r.cost : null, billed: Number(r.billed) || 0, calls: Number(r.calls) || 0,
+          cacheHitRate: typeof r.cacheHitRate === 'number' ? r.cacheHitRate : null,
+        })
+        var days = r.days || []
+        for (var d = 0; d < days.length; d++) {
+          var day = row.days[days[d].date]
+          if (day === undefined) { day = { date: days[d].date, calls: 0, billed: 0, cost: null }; row.days[days[d].date] = day }
+          day.calls += Number(days[d].calls) || 0
+          day.billed += Number(days[d].billed) || 0
+          day.cost = dashboardAddCost(day.cost, days[d].cost)
+        }
+      }
+      for (var m = 0; m < merged.length; m++) {
+        var entry = merged[m]
+        var base = entry.inputTokens + entry.cacheReadTokens + entry.cacheWriteTokens
+        // A host still serving the previous response shape sends no cache
+        // triple; a single-provider row then keeps the rate it shipped with.
+        entry.cacheHitRate = base > 0 ? entry.cacheReadTokens / base
+          : (entry.parts.length === 1 && typeof entry.parts[0].cacheHitRate === 'number' ? entry.parts[0].cacheHitRate : null)
+        entry.days = Object.keys(entry.days).sort().slice(-30).map(function (date) { return entry.days[date] })
+      }
+      return merged
+    }
+
+/**
  * Range-wide ranking rows (from the backend aggregates) ordered by the active
  * metric, each with a share of the range total. Works in every granularity,
  * including "all" where the series is empty but the aggregates are not.
  */
 function dashboardRankRows(data, metric, group) {
       var source = (data && (group === 'provider' ? data.providerRanking : data.modelRanking)) || []
-      var rows = source.map(function (r) {
-        return {
-          key: group === 'provider' ? 'p:' + r.provider : r.key,
-          provider: r.provider, model: group === 'provider' ? r.provider : sharedModelDisplayName(r.model),
-          cost: r.cost, billed: r.billed, calls: r.calls, cacheHitRate: r.cacheHitRate, days: r.days || [],
-        }
-      })
+      var rows = group === 'provider'
+        ? source.map(function (r) {
+          return {
+            key: 'p:' + r.provider, provider: r.provider, model: r.provider,
+            cost: r.cost, billed: r.billed, calls: r.calls, cacheHitRate: r.cacheHitRate, days: r.days || [], parts: [],
+          }
+        })
+        : dashboardMergedModelRows(source)
       rows.sort(function (a, b) { return (dashboardMetricValue(b, metric) || 0) - (dashboardMetricValue(a, metric) || 0) })
       var sum = 0
       for (var i = 0; i < rows.length; i++) { var v = dashboardMetricValue(rows[i], metric); if (v !== null) sum += v }
       for (var j = 0; j < rows.length; j++) {
         var value = dashboardMetricValue(rows[j], metric)
-        rows[j].share = metric === 'cache' ? (value !== null ? value / 100 : 0) : (sum > 0 && value !== null ? value / sum : 0)
+        rows[j].share = metric === 'cache' ? (value !== null ? value / 100 : 0) : (value === null ? null : (sum > 0 ? value / sum : 0))
+        // The expanded breakdown lists providers in the same order as the rows.
+        var parts = rows[j].parts
+        parts.sort(function (a, b) { return (dashboardMetricValue(b, metric) || 0) - (dashboardMetricValue(a, metric) || 0) })
+        for (var p = 0; p < parts.length; p++) {
+          var partValue = dashboardMetricValue(parts[p], metric)
+          // A hit rate is a ratio, so the bar mirrors the row: the rate itself.
+          parts[p].share = metric === 'cache' ? (partValue !== null ? partValue / 100 : 0)
+            : (partValue === null || value === null ? null : (value > 0 ? partValue / value : 0))
+        }
       }
       return rows
     }
@@ -3221,10 +4114,133 @@ function dashboardCacheFloor(series) {
       return 0
     }
 
+/**
+ * Compact teamwork block for the sidebar dashboard dialog. Ranks workspaces by
+ * billed tokens inside the dialog's current window; expanding a workspace lists
+ * its active sessions ("members") with their share of the workspace usage. The
+ * teams fold filters by local day keys, so the window is day-granular here.
+ */
+function DashboardTeamsSection(props) {
+      var api = props.api
+      var live = props.live || {}
+      var all = live.preset === 'all'
+      var fromKey = all ? '' : dashboardDateValue(live.from)
+      var toKey = all ? '' : dashboardDateValue(live.to)
+      var dataState = React.useState(null)
+      var data = dataState[0], setData = dataState[1]
+      var loadingState = React.useState(false)
+      var loading = loadingState[0], setLoading = loadingState[1]
+      var errorState = React.useState('')
+      var error = errorState[0], setError = errorState[1]
+      var expandedState = React.useState({})
+      var expanded = expandedState[0], setExpanded = expandedState[1]
+      var membersAllState = React.useState({})
+      var membersAll = membersAllState[0], setMembersAll = membersAllState[1]
+      var showAllState = React.useState(false)
+      var showAll = showAllState[0], setShowAll = showAllState[1]
+      var requestRef = React.useRef(0)
+      function load() {
+        var request = ++requestRef.current
+        setLoading(true)
+        setError('')
+        api.teams(all ? { days: 0 } : { from: fromKey, to: toKey })
+          .then(function (body) {
+            if (request !== requestRef.current) return
+            setData(body)
+            setLoading(false)
+          })
+          .catch(function (err) {
+            if (request !== requestRef.current) return
+            setError(String((err && err.message) || err))
+            setLoading(false)
+          })
+      }
+      React.useEffect(function () { if (props.open) load() }, [props.open, fromKey, toKey, all, props.tick])
+      var rows = data && Array.isArray(data.rows) ? data.rows : []
+      var totals = data && data.totals
+      var maxBilled = rows.reduce(function (max, row) { return Math.max(max, row.billed || 0) }, 0)
+      var shown = showAll ? rows : rows.slice(0, 3)
+      function memberLine(team, member) {
+        var name = member.title && member.title !== member.id ? member.title : String(member.id || '').slice(0, 13)
+        var firstModel = Array.isArray(member.models) && member.models.length > 0 ? member.models[0] : ''
+        var firstProv = Array.isArray(member.providers) && member.providers.length > 0 ? member.providers[0] : ''
+        return React.createElement('div', { key: team.key + '|' + member.id, className: 'dshus-teams-member' },
+          React.createElement('div', { className: 'dshus-teams-member-head' },
+            React.createElement('span', { className: 'dshus-teams-member-title' },
+              firstModel ? React.createElement(ModelBrandIcon, { name: firstModel, provider: firstProv, size: 14 }) : null,
+              React.createElement('span', { className: 'dshus-teams-member-name', 'data-dshus-tip': member.title }, name)),
+            React.createElement('span', { className: 'dshus-teams-member-right' },
+              teamCacheBadge(member),
+              React.createElement('span', { className: 'dshus-muted' }, t('{count} 次请求', { count: fmtExact(member.calls) })))),
+          teamTokenBar(member, team.billed, t('会话用量占比')),
+          React.createElement('div', { className: 'dshus-teams-member-meta' },
+            React.createElement('span', null, t('计费 Token {tokens}', { tokens: fmt(member.billed) })),
+            React.createElement('span', null, member.cost === null ? t('成本未知') : fmtCost(member.cost)),
+            member.avgTps !== null && React.createElement('span', null, t('平均速度 {tps} Token/s', { tps: fmt(member.avgTps) }))))
+      }
+      return React.createElement('section', { className: 'dshus-dash-rank dshus-dash-teams' },
+        React.createElement('div', { className: 'dshus-dash-logs-head' },
+          React.createElement('h3', null, t('工作区用量')),
+          React.createElement('span', { className: 'dshus-muted' },
+            t('按{metric}排序', { metric: t('Tokens') }) + (totals ? ' · ' + t('工作区') + ' ' + fmtExact(totals.teamCount || 0) + ' · ' + t('请求次数') + ' ' + fmtExact(totals.calls || 0) : '')),
+          React.createElement('button', { type: 'button', className: 'dshus-icon-btn', 'data-dshus-tip': t('刷新'), 'aria-label': t('刷新'), onClick: load, disabled: loading }, loading ? t('刷新中…') : '↻'),
+        ),
+        error && React.createElement('div', { className: 'dshus-error', role: 'alert' }, uiError(error)),
+        rows.length === 0 && !loading && React.createElement('div', { className: 'dshus-muted dshus-teams-empty' }, t('暂无工作区用量数据')),
+        React.createElement('div', { className: 'dshus-dash-teams-body' },
+          shown.map(function (team) {
+            var open = !!expanded[team.key]
+            var allMembers = !!membersAll[team.key]
+            var members = open ? (allMembers ? team.members : team.members.slice(0, 6)) : []
+            return React.createElement('div', { key: team.key, className: 'dshus-teams-card dshus-dash-team-card' },
+              React.createElement('button', {
+                type: 'button', className: 'dshus-dash-team-head', 'aria-expanded': open,
+                onClick: function () { setExpanded(function (prev) { var next = Object.assign({}, prev); next[team.key] = !prev[team.key]; return next }) },
+              },
+                React.createElement('span', { className: 'dshus-dash-rank-chev' }, chevronDownIcon(14)),
+                teamFolderIcon(13),
+                React.createElement('span', { className: 'dshus-dash-team-name', 'data-dshus-tip': team.cwd || team.title }, teamWorkspaceName(team) || t('未知工作区')),
+                React.createElement('span', { className: 'dshus-muted' }, t('{count} 个会话', { count: team.memberCount })),
+                React.createElement('span', { className: 'dshus-muted' }, t('{count} 次请求', { count: fmtExact(team.calls) })),
+                teamCacheBadge(team),
+                React.createElement('strong', null, fmt(team.billed)),
+                React.createElement('span', { className: 'dshus-muted' }, team.cost === null ? t('成本未知') : fmtCost(team.cost))),
+              teamModelPills(team.models, team.providers, 3, true),
+              teamTokenBar(team, maxBilled, t('会话用量占比'), true),
+              open && React.createElement('div', { className: 'dshus-teams-members' }, members.map(function (member) { return memberLine(team, member) })),
+              open && team.members.length > 6 && React.createElement('button', {
+                type: 'button', className: 'dshus-teams-more',
+                onClick: function () { setMembersAll(function (prev) { var next = Object.assign({}, prev); next[team.key] = !prev[team.key]; return next }) },
+              }, allMembers ? t('收起清单') : t('展开其余 {count} 个会话', { count: team.members.length - 6 })))
+          })),
+        rows.length > 3 && React.createElement('button', { type: 'button', className: 'dshus-btn dshus-dash-rank-more', onClick: function () { setShowAll(!showAll) } }, showAll ? t('收起') : t('显示更多')),
+      )
+    }
+
 function UsageDashboard(props) {
       useLocaleRevision()
       var api = props.api
       var open = useDashboardOpen()
+      var appearance = useUiAppearance()
+      function cycleDashboardTheme() {
+        var idx = UI_THEME_CHOICES.indexOf(appearance.theme)
+        var next = UI_THEME_CHOICES[(idx + 1) % UI_THEME_CHOICES.length]
+        uiApplyAppearance(next, undefined)
+        modelSeatSyncRevision++
+        if (api && typeof api.controls === 'function') {
+          uiAppearanceWrites++
+          try {
+            Promise.resolve(api.controls({ uiTheme: next })).then(function (body) {
+              uiAppearanceWrites = Math.max(0, uiAppearanceWrites - 1)
+              if (uiAppearanceWrites === 0 && body && body.settings && body.settings.uiTheme !== undefined) {
+                uiApplyAppearance(body.settings.uiTheme, body.settings.uiAccent)
+              }
+            }, function () {
+              uiAppearanceWrites = Math.max(0, uiAppearanceWrites - 1)
+            })
+          } catch (e) { uiAppearanceWrites = Math.max(0, uiAppearanceWrites - 1) }
+        }
+      }
       var dialogRef = React.useRef(null)
       var rangeAnchorRef = React.useRef(null)
       var rangeState = React.useState(function () { return dashboardRange('today') })
@@ -3273,9 +4289,12 @@ function UsageDashboard(props) {
       var priceModels = priceModelState[0], setPriceModels = priceModelState[1]
       var priceLoadingState = React.useState(false)
       var priceLoading = priceLoadingState[0], setPriceLoading = priceLoadingState[1]
+      var teamsTickState = React.useState(0)
+      var teamsTick = teamsTickState[0], setTeamsTick = teamsTickState[1]
 
       function load(fresh) {
         var request = ++requestRef.current
+        if (fresh) setTeamsTick(function (v) { return v + 1 })
         var live = dashboardLiveRange(range)
         setLoading(true)
         setError('')
@@ -3487,10 +4506,11 @@ function UsageDashboard(props) {
       var total = data ? data.total : 0
       var cacheText = totals && typeof totals.cacheHitRate === 'number' ? (totals.cacheHitRate * 100).toFixed(1) + '%' : '—'
       var stats = [
-        { key: 'cost', label: t('总成本'), value: totals ? fmtCost(totals.cost) : '—', exact: totals ? '$' + Number(totals.cost).toFixed(6) : '' },
-        { key: 'calls', label: t('总请求数'), value: totals ? fmtExact(totals.calls) : '—', exact: totals ? fmtExact(totals.calls) : '' },
-        { key: 'billed', label: t('真实消耗 Tokens'), value: totals ? fmt(totals.billed) : '—', exact: totals ? fmtExact(totals.billed) + ' Token' : '' },
-        { key: 'cache', label: t('缓存命中率'), value: cacheText, exact: totals && typeof totals.cacheHitRate === 'number' ? (totals.cacheHitRate * 100).toFixed(2) + '%' : t('缓存读取占全部输入的比例') },
+        { key: 'cost', label: t('总成本'), value: totals ? dashboardMetricText(totals, 'cost') : '—', sub: dashboardCostNote(totals),
+          exact: totals && Number.isFinite(totals.cost) ? '$' + totals.cost.toFixed(6) : '' },
+        { key: 'calls', label: t('总请求数'), value: totals ? fmtExact(totals.calls) : '—', sub: t('所选时间区间'), exact: totals ? fmtExact(totals.calls) : '' },
+        { key: 'billed', label: t('真实消耗 Tokens'), value: totals ? fmt(totals.billed) : '—', sub: t('仅本地'), exact: totals ? fmtExact(totals.billed) + ' Token' : '' },
+        { key: 'cache', label: t('缓存命中率'), value: cacheText, sub: t('仅本地'), exact: totals && typeof totals.cacheHitRate === 'number' ? (totals.cacheHitRate * 100).toFixed(2) + '%' : t('缓存读取占全部输入的比例') },
       ]
 
       var rankRows = dashboardRankRows(data, metric, group)
@@ -3503,7 +4523,7 @@ function UsageDashboard(props) {
           return React.createElement('span', { className: 'dshus-dash-legend-item', key: entry.key },
             React.createElement('i', { className: 'dshus-dash-legend-dot', style: { background: dashboardGroupColor(entry, group) } }),
             React.createElement('span', { className: 'dshus-dash-legend-name' }, entry.model),
-            React.createElement('strong', null, metric === 'cache' ? dashboardMetricText(entry, metric) : formatPct(entry.share * 100)),
+            React.createElement('strong', null, metric === 'cache' ? dashboardMetricText(entry, metric) : entry.share === null ? '—' : formatPct(entry.share * 100)),
           )
         }),
         legendRest > 0 && React.createElement('span', { className: 'dshus-dash-legend-item dshus-dash-legend-rest' }, t('其他 {count} 项', { count: legendRest })),
@@ -3607,14 +4627,14 @@ function UsageDashboard(props) {
         dashTipEl = React.createElement('div', { className: 'dshus-tip dshus-chart-tip dshus-dash-tip', ref: dashTipRef },
           React.createElement('div', { className: 'dshus-tip-name' }, dashboardTipName(dashTipPoint, granularity)),
           React.createElement('div', { className: 'dshus-tip-row' },
-            React.createElement('span', { className: 'dshus-tip-swatch', style: { background: '#94a3b8' } }),
-            React.createElement('span', null, metricLabel),
+            React.createElement('span', { className: 'dshus-tip-swatch', style: { background: 'color-mix(in srgb, currentColor 55%, transparent)' } }),
+            React.createElement('span', { className: 'dshus-tip-label' }, metricLabel),
             React.createElement('strong', null, dashboardMetricText(dashTipPoint, metric)),
           ),
           tipModels.map(function (entry) {
             return React.createElement('div', { className: 'dshus-tip-row', key: entry.key },
               React.createElement('span', { className: 'dshus-tip-swatch', style: { background: dashboardGroupColor(entry, group) } }),
-              React.createElement('span', null, entry.model),
+              React.createElement('span', { className: 'dshus-tip-label' }, entry.model),
               React.createElement('strong', null, dashboardMetricText(entry, metric)),
             )
           }),
@@ -3715,6 +4735,8 @@ function UsageDashboard(props) {
       return React.createElement('dialog', {
         className: 'dshus-dash-dialog',
         ref: dialogRef,
+        'data-dshus-theme': appearance.theme,
+        'data-dshus-accent': appearance.accent,
         'aria-label': t('用量统计'),
         onCancel: function (event) {
           event.preventDefault()
@@ -3732,6 +4754,15 @@ function UsageDashboard(props) {
         React.createElement('header', { className: 'dshus-dash-head' },
           React.createElement('div', { className: 'dshus-dash-title' }, usageChartIcon(18), React.createElement('h2', null, t('用量统计'))),
           React.createElement('div', { className: 'dshus-dash-head-actions' },
+            React.createElement('button', {
+              type: 'button',
+              className: 'dshus-dash-theme-btn',
+              onClick: cycleDashboardTheme,
+              'aria-label': t('切换外观皮肤'),
+              'data-dshus-tip': t('点击切换外观皮肤（当前：{theme}）', { theme: t(UI_THEME_LABELS[appearance.theme]) }),
+            },
+              React.createElement('span', { className: 'dshus-dash-theme-dot', 'aria-hidden': 'true' }),
+              React.createElement('span', null, t(UI_THEME_LABELS[appearance.theme]))),
             data && React.createElement('span', { className: 'dshus-dash-sync' }, dashboardSyncLabel(data.syncedAt)),
             React.createElement('button', {
               type: 'button', id: 'dshus-dash-price-button', className: 'dshus-dash-iconbtn',
@@ -3790,16 +4821,31 @@ function UsageDashboard(props) {
             }),
           ),
           error && React.createElement('div', { className: 'dshus-error', role: 'alert' }, uiError(error)),
-          React.createElement('div', { className: 'dshus-dash-stats' }, stats.map(function (entry) {
-            return React.createElement('button', {
-              type: 'button', key: entry.key, className: 'dshus-dash-stat',
-              'data-active': metric === entry.key ? '' : undefined, 'aria-pressed': metric === entry.key,
-              'data-dshus-tip': entry.exact || undefined, onClick: function () { setMetric(entry.key) },
-            },
-              React.createElement('span', { className: 'dshus-dash-stat-label' }, entry.label),
-              React.createElement('span', { className: 'dshus-dash-stat-value' }, entry.value),
-            )
-          })),
+          React.createElement('div', { className: 'dshus-dash-stats-wrap' },
+            React.createElement('div', { className: 'dshus-dash-stats' }, stats.map(function (entry) {
+              return React.createElement('button', {
+                type: 'button', key: entry.key, className: 'dshus-dash-stat',
+                'data-active': metric === entry.key ? '' : undefined, 'aria-pressed': metric === entry.key,
+                'data-dshus-tip': entry.exact || undefined, onClick: function () { setMetric(entry.key) },
+              },
+                React.createElement('span', { className: 'dshus-dash-stat-label' }, entry.label),
+                React.createElement('span', { className: 'dshus-dash-stat-value' }, entry.value),
+                entry.sub && React.createElement('span', { className: 'dshus-dash-stat-sub' }, entry.sub),
+              )
+            })),
+            totals && typeof totals.cacheHitRate === 'number' && React.createElement('div', { className: 'dshus-dash-vial-box' },
+              React.createElement(OpticalVial, {
+                pct: totals.cacheHitRate * 100,
+                tone: totals.cacheHitRate >= 0.5 ? 'healthy' : totals.cacheHitRate >= 0.2 ? 'mid' : 'warn',
+                compact: true,
+                caption: t('缓存水位'),
+                valueText: (totals.cacheHitRate * 100).toFixed(0) + '%',
+                ariaLabel: t('缓存命中率') + ' ' + cacheText,
+                tip: t('缓存命中率') + ' ' + cacheText + ' · ' + t('点击轻晃液面'),
+              }),
+            ),
+          ),
+          totals && React.createElement(TokenMetaphorLine, { totalTokens: totals.billed }),
           granularity === 'heatmap' && heatmap
             ? dashboardHeatmapElement(heatmap, metric, { total: chartTotalText, range: chartRangeText, legend: legendEl })
             : React.createElement('section', { className: 'dshus-dash-chart' },
@@ -3845,6 +4891,13 @@ function UsageDashboard(props) {
                     // A hit rate is a ratio rather than a sum, so that bar stays
                     // solid; the hover card still splits it per model.
                     var segments = metric === 'cache' ? [] : models
+                    // Segment heights are percentages of the stack total. Feeding
+                    // raw metric values to flex-grow breaks on small numbers: cost
+                    // is in dollars, and when the grow factors sum to less than 1
+                    // CSS only distributes that fraction of the bar, exposing the
+                    // fill's blue fallback background as a phantom second segment.
+                    var segTotal = 0
+                    for (var segI = 0; segI < segments.length; segI++) segTotal += Math.max(0, dashboardMetricValue(segments[segI], metric) || 0)
                     var ariaLabel = dashboardTipName(point, granularity) + ': ' + dashboardMetricText(point, metric)
                     if (models.length > 1) ariaLabel += '；' + models.map(function (entry) {
                       return entry.model + ' ' + dashboardMetricText(entry, metric)
@@ -3869,9 +4922,10 @@ function UsageDashboard(props) {
                       onBlur: hideDashTip,
                     }, React.createElement('div', { className: 'dshus-dash-bar-fill', style: { height: height } },
                       segments.map(function (entry) {
+                        var segValue = Math.max(0, dashboardMetricValue(entry, metric) || 0)
                         return React.createElement('div', {
                           key: entry.key, className: 'dshus-dash-bar-seg',
-                          style: { flexGrow: Math.max(0, dashboardMetricValue(entry, metric) || 0), flexBasis: 0, background: dashboardGroupColor(entry, group) },
+                          style: { height: (segTotal > 0 ? segValue / segTotal * 100 : 0) + '%', background: dashboardGroupColor(entry, group) },
                         })
                       })))
                   })),
@@ -3898,12 +4952,18 @@ function UsageDashboard(props) {
                   },
                     React.createElement('span', { className: 'dshus-dash-rank-chev' }, chevronDownIcon(14)),
                     React.createElement('i', { className: 'dshus-dash-legend-dot', style: { background: dashboardGroupColor(entry, group) } }),
-                    React.createElement('span', { className: 'dshus-dash-rank-name' }, entry.model,
-                      group !== 'provider' && entry.provider ? React.createElement('em', null, entry.provider) : null),
+                    React.createElement('span', { className: 'dshus-dash-rank-name' },
+                      group === 'provider'
+                        ? React.createElement(ProviderBrandIcon, { id: entry.provider || entry.model, name: entry.model, size: 14 })
+                        : React.createElement(ModelBrandIcon, { name: entry.model, provider: entry.provider, size: 14 }),
+                      React.createElement('span', { className: 'dshus-dash-rank-model' }, entry.model),
+                      group !== 'provider' && entry.providers && entry.providers.length > 0
+                        ? React.createElement('em', null, entry.providers.length > 1 ? t('{count} 个供应商', { count: entry.providers.length }) : entry.providers[0])
+                        : null),
                     React.createElement('span', { className: 'dshus-dash-rank-bar' },
-                      React.createElement('i', { style: { width: Math.max(2, entry.share * 100) + '%', background: dashboardGroupColor(entry, group) } })),
+                      React.createElement('i', { style: { width: (entry.share > 0 ? Math.max(2, entry.share * 100) : 0) + '%', background: dashboardGroupColor(entry, group) } })),
                     React.createElement('strong', { className: 'dshus-dash-rank-value' }, metric === 'billed' ? fmt(dashboardMetricValue(entry, metric)) : dashboardMetricText(entry, metric)),
-                    React.createElement('span', { className: 'dshus-dash-rank-pct' }, metric === 'cache' ? '' : formatPct(entry.share * 100)),
+                    React.createElement('span', { className: 'dshus-dash-rank-pct' }, metric === 'cache' ? '' : entry.share === null ? '—' : formatPct(entry.share * 100)),
                   ),
                   open && React.createElement('div', { className: 'dshus-dash-rank-detail' },
                     React.createElement('div', { className: 'dshus-dash-rank-stats' },
@@ -3914,8 +4974,21 @@ function UsageDashboard(props) {
                       React.createElement('span', { className: 'dshus-dash-rank-stat', 'data-dshus-tip': t('缓存命中率') },
                         rankStatIcon('cache'), React.createElement('strong', null, typeof entry.cacheHitRate === 'number' ? (entry.cacheHitRate * 100).toFixed(1) + '%' : '—')),
                       React.createElement('span', { className: 'dshus-dash-rank-stat', 'data-dshus-tip': t('成本') },
-                        rankStatIcon('cost'), React.createElement('strong', null, fmtCost(entry.cost))),
+                        rankStatIcon('cost'), React.createElement('strong', null, dashboardMetricText(entry, 'cost'))),
                     ),
+                    entry.parts.length > 1 && React.createElement('div', { className: 'dshus-dash-rank-parts' },
+                      entry.parts.map(function (part) {
+                        return React.createElement('div', { className: 'dshus-dash-rank-part', key: part.key },
+                          React.createElement(ProviderBrandIcon, { id: part.provider, name: part.provider, size: 13 }),
+                          React.createElement('span', { className: 'dshus-dash-rank-part-name' },
+                            part.provider,
+                            part.model !== entry.model ? React.createElement('em', null, part.model) : null),
+                          React.createElement('span', { className: 'dshus-dash-rank-part-bar' },
+                            React.createElement('i', { style: { width: (part.share > 0 ? Math.max(2, part.share * 100) : 0) + '%' } })),
+                          React.createElement('strong', { className: 'dshus-dash-rank-part-value' }, metric === 'billed' ? fmt(dashboardMetricValue(part, metric)) : dashboardMetricText(part, metric)),
+                          React.createElement('span', { className: 'dshus-dash-rank-part-pct' }, metric === 'cache' ? '' : part.share === null ? '—' : formatPct(part.share * 100)),
+                        )
+                      })),
                     entry.days.length > 0 && rankDaySpark(entry, metric, group),
                   ),
                 )
@@ -3924,6 +4997,8 @@ function UsageDashboard(props) {
             ),
             rankRows.length > 5 && React.createElement('button', { type: 'button', className: 'dshus-btn dshus-dash-rank-more', onClick: function () { setRankAll(!rankAll) } }, rankAll ? t('收起') : t('显示更多')),
           ),
+          React.createElement(DashboardAgentTeamsSection, { api: api, open: open, live: dashboardLiveRange(range), tick: teamsTick }),
+          React.createElement(DashboardTeamsSection, { api: api, open: open, live: dashboardLiveRange(range), tick: teamsTick }),
           React.createElement('section', { className: 'dshus-dash-logs' },
             React.createElement('div', { className: 'dshus-dash-logs-head' },
               React.createElement('h3', null, t('请求日志')),
@@ -3945,7 +5020,7 @@ function UsageDashboard(props) {
                   logTableHead(),
                   React.createElement('tbody', null,
                     rows.length > 0 ? rows.map(logRowElement) : data && React.createElement('tr', null,
-                      React.createElement('td', { colSpan: 10, style: { textAlign: 'center', color: 'var(--dsw-alias-label-tertiary, #6b7280)', padding: '16px 0' } }, t('暂无请求记录')),
+                      React.createElement('td', { colSpan: 10, className: 'dshus-table-empty' }, t('暂无请求记录')),
                     ),
                   ),
                 ),
@@ -4583,7 +5658,7 @@ function CostsPanel(props) {
                   React.createElement('td', { style: { textAlign: 'right' } }, fmtExact(group.calls)),
                 )
               }) : data && React.createElement('tr', null,
-                React.createElement('td', { colSpan: 5, style: { textAlign: 'center', color: 'var(--dsw-alias-label-tertiary, #6b7280)', padding: '16px 0' } }, t('暂无成本数据')),
+                React.createElement('td', { colSpan: 5, className: 'dshus-table-empty' }, t('暂无成本数据')),
               ),
             ),
           ),
@@ -4594,6 +5669,457 @@ function CostsPanel(props) {
           onSaved: function () { load(false, range, provider) },
         }),
       )
+    }
+
+function teamFolderIcon(size) {
+  var sz = size || 14
+  return React.createElement('svg', {
+    className: 'dshus-teams-folder', width: sz, height: sz, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true,
+  }, React.createElement('path', {
+    d: 'M2 4.2A1.2 1.2 0 0 1 3.2 3h2.9c.34 0 .66.15.88.41l.82.99h5a1.2 1.2 0 0 1 1.2 1.2v6.2a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8V4.2z',
+    stroke: 'currentColor', strokeWidth: '1.35', strokeLinejoin: 'round',
+  }))
+}
+
+function teamCacheRate(row) {
+  if (!row) return null
+  if (typeof row.cacheHitRate === 'number' && Number.isFinite(row.cacheHitRate)) return row.cacheHitRate
+  var denom = (Number(row.inputTokens) || 0) + (Number(row.cacheReadTokens) || 0)
+  return denom > 0 ? (Number(row.cacheReadTokens) || 0) / denom : null
+}
+
+function teamCacheBadge(row) {
+  var rate = teamCacheRate(row)
+  if (rate === null) return null
+  var pct = Math.round(rate * 100)
+  var tone = pct >= 70 ? 'good' : pct >= 30 ? 'mid' : 'low'
+  return React.createElement('span', {
+    className: 'dshus-teams-cache-pill ' + tone,
+    'data-dshus-tip': t('缓存命中率') + ' ' + (rate * 100).toFixed(1) + '%',
+  }, t('缓存 {pct}%', { pct: pct }))
+}
+
+function teamModelPills(models, providers, maxCount, compact) {
+  if (!Array.isArray(models) || models.length === 0) return null
+  var limit = maxCount || 3
+  var prov = Array.isArray(providers) && providers.length === 1 ? providers[0] : ''
+  var shown = models.slice(0, limit)
+  var extra = models.length - shown.length
+  return React.createElement('div', { className: 'dshus-teams-models' + (compact ? ' compact' : '') },
+    shown.map(function (name) {
+      return React.createElement('span', { key: name, className: 'dshus-teams-model-chip', 'data-dshus-tip': name },
+        React.createElement(ModelBrandIcon, { name: name, provider: prov, size: compact ? 12 : 13 }),
+        React.createElement('span', null, name))
+    }),
+    extra > 0 && React.createElement('span', { className: 'dshus-teams-model-chip more', 'data-dshus-tip': models.slice(limit).join(', ') }, '+' + extra))
+}
+
+function teamTokenBar(row, totalRef, ariaLabel, isTotal) {
+  var billed = Number(row && row.billed) || 0
+  var width = totalRef > 0 && billed > 0 ? Math.max(2, Math.round(billed / totalRef * 100)) : 0
+  var inp = Number(row && row.inputTokens) || 0
+  var out = Number(row && row.outputTokens) || 0
+  var cache = (Number(row && row.cacheReadTokens) || 0) + (Number(row && row.cacheWriteTokens) || 0)
+  var partsTotal = inp + out + cache
+  var tip = billed > 0 ? t('输入 {input} · 输出 {output} · 缓存 {cache}', { input: fmt(inp), output: fmt(out), cache: fmt(cache) }) : ''
+  if (partsTotal > 0 && width > 0) {
+    var inpPct = Math.round(inp / partsTotal * 100)
+    var outPct = Math.round(out / partsTotal * 100)
+    var cachePct = Math.max(0, 100 - inpPct - outPct)
+    return React.createElement('div', { className: 'dshus-teams-bar' + (isTotal ? ' dshus-teams-bar-total' : ''), role: 'img', 'aria-label': ariaLabel, 'data-dshus-tip': tip },
+      React.createElement('span', { className: 'dshus-teams-bar-fill', style: { width: width + '%' } },
+        inpPct > 0 && React.createElement('i', { className: 'seg-in', style: { width: inpPct + '%' } }),
+        outPct > 0 && React.createElement('i', { className: 'seg-out', style: { width: outPct + '%' } }),
+        cachePct > 0 && React.createElement('i', { className: 'seg-cache', style: { width: cachePct + '%' } })))
+  }
+  return React.createElement('div', { className: 'dshus-teams-bar' + (isTotal ? ' dshus-teams-bar-total' : ''), role: 'img', 'aria-label': ariaLabel },
+    React.createElement('span', { style: { width: width + '%' } }))
+}
+
+function TeamsPanel(props) {
+  useLocaleRevision()
+  var api = props.api
+  var rangeState = React.useState('7')
+  var range = rangeState[0], setRange = rangeState[1]
+  var sortState = React.useState('billed')
+  var sort = sortState[0], setSort = sortState[1]
+  var queryState = React.useState('')
+  var query = queryState[0], setQuery = queryState[1]
+  var expandedState = React.useState({})
+  var expanded = expandedState[0], setExpanded = expandedState[1]
+  var dataState = React.useState(null)
+  var data = dataState[0], setData = dataState[1]
+  var loadingState = React.useState(false)
+  var loading = loadingState[0], setLoading = loadingState[1]
+  var errorState = React.useState('')
+  var error = errorState[0], setError = errorState[1]
+  var requestRef = React.useRef(0)
+  function load(fresh) {
+    var request = ++requestRef.current
+    setLoading(true)
+    setError('')
+    api.teams({ days: range === 'all' ? 0 : Number(range), q: query, sort: sort, fresh: fresh === true })
+      .then(function (body) { if (request !== requestRef.current) return; setData(body); setLoading(false) })
+      .catch(function (err) { if (request !== requestRef.current) return; setError(String(err && err.message || err)); setLoading(false) })
+  }
+  React.useEffect(function () { if (props.active) load(false) }, [props.active, range, sort])
+  var rows = data && Array.isArray(data.rows) ? data.rows : []
+  var totals = data && data.totals
+  var maxBilled = rows.reduce(function (max, row) { return Math.max(max, row.billed || 0) }, 0)
+  var totalCacheRate = teamCacheRate(totals)
+  function metric(label, value, sub) {
+    return React.createElement('div', { className: 'dshus-teams-metric' },
+      React.createElement('span', { className: 'dshus-teams-metric-label' }, label),
+      React.createElement('strong', null, value),
+      sub && React.createElement('span', { className: 'dshus-teams-metric-sub' }, sub))
+  }
+  function memberRow(team, member) {
+    var firstModel = Array.isArray(member.models) && member.models.length > 0 ? member.models[0] : ''
+    var firstProv = Array.isArray(member.providers) && member.providers.length > 0 ? member.providers[0] : ''
+    var canDrillLogs = typeof props.onOpenSessionLogs === 'function' && member.id
+    return React.createElement('div', { key: team.key + '|' + member.id, className: 'dshus-teams-member' },
+      React.createElement('div', { className: 'dshus-teams-member-head' },
+        React.createElement('span', { className: 'dshus-teams-member-title' },
+          firstModel ? React.createElement(ModelBrandIcon, { name: firstModel, provider: firstProv, size: 14 }) : null,
+          React.createElement('span', { className: 'dshus-teams-member-name', 'data-dshus-tip': member.title }, member.title)),
+        React.createElement('span', { className: 'dshus-teams-member-right' },
+          teamCacheBadge(member),
+          React.createElement('span', { className: 'dshus-muted' }, t('{count} 次请求', { count: fmtExact(member.calls) })),
+          canDrillLogs && React.createElement('button', {
+            type: 'button', className: 'dshus-teams-drill', 'data-dshus-tip': t('查看请求明细'),
+            onClick: function () { props.onOpenSessionLogs(member.id, member.title || member.id) },
+          }, t('明细') + ' ›'))),
+      teamTokenBar(member, team.billed, t('会话用量占比')),
+      React.createElement('div', { className: 'dshus-teams-member-meta' },
+        React.createElement('span', null, t('计费 Token {tokens}', { tokens: fmt(member.billed) })),
+        React.createElement('span', null, member.cost === null ? t('成本未知') : fmtCost(member.cost)),
+        member.avgTps !== null && React.createElement('span', null, t('平均速度 {tps} Token/s', { tps: fmt(member.avgTps) })),
+        member.avgTtftMs !== null && React.createElement('span', null, t('平均首 Token {ms}', { ms: fmt(Math.round(member.avgTtftMs)) + ' ms' }))))
+  }
+  return React.createElement('div', { className: 'dshus-module dshus-teams-module' },
+    React.createElement('div', { className: 'dshus-logs-toolbar' },
+      React.createElement('select', { className: 'dshus-field', value: range, 'aria-label': t('时间范围'), onChange: function (event) { setRange(event.currentTarget.value) } },
+        React.createElement('option', { value: '7' }, t('近 7 天')),
+        React.createElement('option', { value: '30' }, t('近 30 天')),
+        React.createElement('option', { value: 'all' }, t('全部时间'))),
+      React.createElement('select', { className: 'dshus-field', value: sort, 'aria-label': t('排序方式'), onChange: function (event) { setSort(event.currentTarget.value) } },
+        React.createElement('option', { value: 'billed' }, t('按 Token 排序')),
+        React.createElement('option', { value: 'cost' }, t('按成本排序')),
+        React.createElement('option', { value: 'calls' }, t('按请求数排序')),
+        React.createElement('option', { value: 'recent' }, t('按最近活跃排序'))),
+      React.createElement('input', { className: 'dshus-field dshus-teams-search', value: query, placeholder: t('搜索工作区或会话'), onChange: function (event) { setQuery(event.currentTarget.value) }, onKeyDown: function (event) { if (event.key === 'Enter') load(true) } }),
+      React.createElement('button', { type: 'button', className: 'dshus-icon-btn', 'data-dshus-tip': t('刷新'), onClick: function () { load(true) }, disabled: loading }, loading ? t('刷新中…') : '↻')),
+    error && React.createElement('div', { className: 'dshus-error', role: 'alert' }, uiError(error)),
+    totals && React.createElement('div', { className: 'dshus-teams-summary' },
+      metric(t('工作区'), fmtExact(totals.teamCount || 0), totals.sessionCount ? t('{count} 个会话', { count: totals.sessionCount }) : ''),
+      metric(t('请求次数'), fmtExact(totals.calls || 0)),
+      metric(t('计费 Token'), fmt(totals.billed || 0)),
+      metric(t('缓存命中率'), totalCacheRate === null ? '—' : (totalCacheRate * 100).toFixed(1) + '%'),
+      metric(t('估算成本'), totals.cost === null ? t('成本未知') : fmtCost(totals.cost)),
+      totals.lastTime ? metric(t('最后活动'), fmtInTz(totals.lastTime, LOCAL_TZ)) : null),
+    rows.length === 0 && !loading && React.createElement('div', { className: 'dshus-muted dshus-teams-empty' }, t('暂无工作区用量数据')),
+    rows.map(function (team) {
+      var shown = expanded[team.key] ? team.members : team.members.slice(0, 6)
+      var wsName = teamWorkspaceName(team) || t('未知工作区')
+      var canJumpTeams = typeof props.onOpenWorkspaceTeams === 'function' && team.cwd && (team.agentTeamCount || 0) > 0
+      return React.createElement('section', { key: team.key, className: 'dshus-teams-card' },
+        React.createElement('header', { className: 'dshus-teams-card-head' },
+          React.createElement('div', { className: 'dshus-teams-card-id' },
+            React.createElement('h3', null,
+              teamFolderIcon(15),
+              React.createElement('span', null, wsName),
+              canJumpTeams && React.createElement('button', {
+                type: 'button', className: 'dshus-teams-link-pill', 'data-dshus-tip': t('查看该工作区的智能体团队'),
+                onClick: function () { props.onOpenWorkspaceTeams(team.cwd, wsName) },
+              }, t('{count} 个智能体团队', { count: team.agentTeamCount }) + ' ›')),
+            team.cwd && React.createElement('div', { className: 'dshus-muted dshus-teams-cwd', 'data-dshus-tip': team.cwd }, team.cwd)),
+          React.createElement('div', { className: 'dshus-teams-card-meta' },
+            React.createElement('span', null, t('{count} 个会话', { count: team.memberCount })),
+            React.createElement('span', null, t('{count} 次请求', { count: fmtExact(team.calls) })),
+            teamCacheBadge(team),
+            React.createElement('strong', null, fmt(team.billed)),
+            React.createElement('span', null, team.cost === null ? t('成本未知') : fmtCost(team.cost)))),
+        teamModelPills(team.models, team.providers, 4),
+        teamTokenBar(team, maxBilled, t('会话用量占比'), true),
+        React.createElement('div', { className: 'dshus-teams-members' }, shown.map(function (member) { return memberRow(team, member) })),
+        team.members.length > 6 && React.createElement('button', { type: 'button', className: 'dshus-teams-more', onClick: function () { var next = Object.assign({}, expanded); next[team.key] = !expanded[team.key]; setExpanded(next) } }, expanded[team.key] ? t('收起清单') : t('展开其余 {count} 个会话', { count: team.members.length - 6 })))
+    }))
+}
+
+/**
+ * Agent Teams tab: real teams reconstructed from the host session tree (root
+ * session + subagents), with the shared task board and per-teammate usage.
+ * Distinct from the workspace view, which groups unrelated sessions by cwd.
+ */
+function AgentTeamsPanel(props) {
+      useLocaleRevision()
+      var api = props.api
+      var rangeState = React.useState('7')
+      var range = rangeState[0], setRange = rangeState[1]
+      var queryState = React.useState('')
+      var query = queryState[0], setQuery = queryState[1]
+      var statusState = React.useState('all')
+      var status = statusState[0], setStatus = statusState[1]
+      var activeOnlyState = React.useState(false)
+      var activeOnly = activeOnlyState[0], setActiveOnly = activeOnlyState[1]
+      var dataState = React.useState(null)
+      var data = dataState[0], setData = dataState[1]
+      var loadingState = React.useState(false)
+      var loading = loadingState[0], setLoading = loadingState[1]
+      var errorState = React.useState('')
+      var error = errorState[0], setError = errorState[1]
+      var expandedState = React.useState({})
+      var expanded = expandedState[0], setExpanded = expandedState[1]
+      var boardOpenState = React.useState({})
+      var boardOpen = boardOpenState[0], setBoardOpen = boardOpenState[1]
+      var boardFilterState = React.useState({})
+      var boardFilter = boardFilterState[0], setBoardFilter = boardFilterState[1]
+      var boardMoreState = React.useState({})
+      var boardMore = boardMoreState[0], setBoardMore = boardMoreState[1]
+      var requestRef = React.useRef(0)
+      var wsFilter = props.workspaceFilter && props.workspaceFilter.cwd ? props.workspaceFilter : null
+      var wsCwd = wsFilter ? wsFilter.cwd : ''
+      function load(fresh) {
+        var request = ++requestRef.current
+        setLoading(true)
+        setError('')
+        var opts = range === 'all' ? { days: 0, fresh: fresh } : { days: Number(range), fresh: fresh }
+        if (query.trim()) opts.q = query.trim()
+        if (status !== 'all') opts.status = status
+        if (wsCwd) opts.cwd = wsCwd
+        if (activeOnly) opts.activeOnly = true
+        api.agentTeams(opts)
+          .then(function (body) { if (request !== requestRef.current) return; setData(body); setLoading(false) })
+          .catch(function (err) { if (request !== requestRef.current) return; setError(String((err && err.message) || err)); setLoading(false) })
+      }
+      React.useEffect(function () { if (props.active) load(false) }, [props.active, range, status, activeOnly, wsCwd])
+      var rows = data && Array.isArray(data.rows) ? data.rows : []
+      var totals = data && data.totals
+      var maxBilled = rows.reduce(function (max, row) { return Math.max(max, row.billed || 0) }, 0)
+      var totalCacheRate = teamCacheRate(totals)
+      var hasActiveFilters = !!(query.trim() || status !== 'all' || activeOnly || wsCwd)
+      function metric(label, value, sub) {
+        return React.createElement('div', { className: 'dshus-teams-metric' },
+          React.createElement('span', { className: 'dshus-teams-metric-label' }, label),
+          React.createElement('strong', null, value),
+          sub && React.createElement('span', { className: 'dshus-teams-metric-sub' }, sub))
+      }
+      function modeBadge(mode) {
+        var on = mode === 'on'
+        return React.createElement('span', { className: 'dshus-agent-badge' + (on ? ' on' : '') }, on ? t('已开启') : t('未开启'))
+      }
+      function taskRow(task) {
+        var blocked = task.status === 'pending' && task.blockedBy && task.blockedBy.length > 0
+        var dot = task.status === 'completed' ? 'done' : task.status === 'in-progress' ? 'ongoing' : blocked ? 'blocked' : 'idle'
+        return React.createElement('div', { key: task.id, className: 'dshus-agent-task' },
+          React.createElement('span', { className: 'dshus-agent-task-dot ' + dot }),
+          React.createElement('span', { className: 'dshus-agent-task-subject', 'data-dshus-tip': task.subject }, task.subject || task.id),
+          blocked && React.createElement('span', { className: 'dshus-agent-task-blocked' }, t('被依赖阻塞')),
+          React.createElement('span', { className: 'dshus-muted dshus-agent-task-owner', 'data-dshus-tip': task.ownerName || task.ownerId }, t('负责人') + ': ' + (task.ownerName || task.ownerId || t('无负责人'))))
+      }
+      function memberRow(team, member) {
+        var name = member.name || member.title || String(member.id || '').slice(0, 13)
+        var depth = member.role === 'lead' ? 0 : Math.min(4, Math.max(1, Number(member.depth) || 1))
+        var firstModel = Array.isArray(member.models) && member.models.length > 0 ? member.models[0] : ''
+        var firstProv = Array.isArray(member.providers) && member.providers.length > 0 ? member.providers[0] : ''
+        var canDrillLogs = typeof props.onOpenSessionLogs === 'function' && member.id && (member.calls || 0) > 0
+        return React.createElement('div', {
+          key: team.key + '|' + member.id,
+          className: 'dshus-teams-member' + (depth > 0 ? ' dshus-agent-member-child' : ''),
+          style: depth > 0 ? { '--dshus-tree-depth': String(depth) } : undefined,
+        },
+          React.createElement('div', { className: 'dshus-teams-member-head' },
+            React.createElement('span', { className: 'dshus-teams-member-title' },
+              depth > 0 && React.createElement('span', { className: 'dshus-agent-branch', 'aria-hidden': true }, '└'),
+              firstModel ? React.createElement(ModelBrandIcon, { name: firstModel, provider: firstProv, size: 14 }) : null,
+              React.createElement('span', { className: 'dshus-teams-member-name', 'data-dshus-tip': member.label || member.title || member.name }, name),
+              React.createElement('span', { className: 'dshus-agent-role' + (member.role === 'lead' ? ' lead' : '') }, member.role === 'lead' ? t('主导') : t('队友'))),
+            React.createElement('span', { className: 'dshus-teams-member-right' },
+              teamCacheBadge(member),
+              React.createElement('span', { className: 'dshus-muted' }, t('{count} 次请求', { count: fmtExact(member.calls) })),
+              canDrillLogs && React.createElement('button', {
+                type: 'button', className: 'dshus-teams-drill', 'data-dshus-tip': t('查看请求明细'),
+                onClick: function () { props.onOpenSessionLogs(member.id, name) },
+              }, t('明细') + ' ›'))),
+          teamTokenBar(member, team.billed, t('成员用量占比')),
+          React.createElement('div', { className: 'dshus-teams-member-meta' },
+            React.createElement('span', null, t('计费 Token {tokens}', { tokens: fmt(member.billed) })),
+            React.createElement('span', null, member.cost === null ? t('成本未知') : fmtCost(member.cost)),
+            member.avgTps !== null && React.createElement('span', null, t('平均速度 {tps} Token/s', { tps: fmt(member.avgTps) })),
+            member.avgTtftMs !== null && member.avgTtftMs !== undefined && React.createElement('span', null, t('平均首 Token {ms}', { ms: fmt(Math.round(member.avgTtftMs)) + ' ms' }))))
+      }
+      var statusOptions = [
+        { key: 'all', label: t('全部') },
+        { key: 'on', label: t('已开启') },
+        { key: 'tasks', label: t('有待办') },
+      ]
+      return React.createElement('div', { className: 'dshus-module dshus-teams-module' },
+        React.createElement('div', { className: 'dshus-logs-toolbar' },
+          React.createElement('select', { className: 'dshus-field', value: range, 'aria-label': t('时间范围'), onChange: function (event) { setRange(event.currentTarget.value) } },
+            React.createElement('option', { value: '7' }, t('近 7 天')),
+            React.createElement('option', { value: '30' }, t('近 30 天')),
+            React.createElement('option', { value: 'all' }, t('全部时间'))),
+          React.createElement('input', {
+            className: 'dshus-field dshus-teams-search', value: query, placeholder: t('搜索团队、成员或工作区'),
+            onChange: function (event) { setQuery(event.currentTarget.value) },
+            onKeyDown: function (event) { if (event.key === 'Enter') load(true) },
+          }),
+          React.createElement('div', { className: 'dshus-seg-group', role: 'group', 'aria-label': t('状态筛选') },
+            statusOptions.map(function (opt) {
+              return React.createElement('button', {
+                key: opt.key, type: 'button',
+                className: 'dshus-seg-btn' + (status === opt.key ? ' on' : ''),
+                onClick: function () { setStatus(opt.key) },
+              }, opt.label)
+            })),
+          React.createElement('button', {
+            type: 'button', className: 'dshus-toggle-pill' + (activeOnly ? ' on' : ''),
+            'aria-pressed': activeOnly, 'data-dshus-tip': t('仅显示时间窗内活跃团队'),
+            onClick: function () { setActiveOnly(!activeOnly) },
+          }, t('仅活跃')),
+          wsFilter && React.createElement('span', { className: 'dshus-filter-chip' },
+            React.createElement('span', { className: 'dshus-filter-chip-text', 'data-dshus-tip': wsFilter.cwd }, t('工作区筛选：{name}', { name: wsFilter.label || wsFilter.cwd })),
+            typeof props.onClearWorkspaceFilter === 'function' && React.createElement('button', {
+              type: 'button', className: 'dshus-filter-chip-x', 'aria-label': t('清除筛选'),
+              onClick: function () { props.onClearWorkspaceFilter() },
+            }, '×')),
+          React.createElement('button', { type: 'button', className: 'dshus-icon-btn', 'data-dshus-tip': t('刷新'), onClick: function () { load(true) }, disabled: loading }, loading ? t('刷新中…') : '↻')),
+        error && React.createElement('div', { className: 'dshus-error', role: 'alert' }, uiError(error)),
+        totals && React.createElement('div', { className: 'dshus-teams-summary' },
+          metric(t('智能体团队'), fmtExact(totals.teamCount || 0), t('已开启') + ' ' + fmtExact(totals.modeOnCount || 0)),
+          metric(t('待办 / 总任务'), fmtExact(totals.openTaskCount || 0) + ' / ' + fmtExact(totals.taskCount || 0)),
+          metric(t('计费 Token'), fmt(totals.billed || 0)),
+          metric(t('缓存命中率'), totalCacheRate === null ? '—' : (totalCacheRate * 100).toFixed(1) + '%'),
+          metric(t('估算成本'), totals.cost === null ? t('成本未知') : fmtCost(totals.cost))),
+        rows.length === 0 && !loading && React.createElement('div', { className: 'dshus-muted dshus-teams-empty' },
+          React.createElement('div', null, hasActiveFilters ? t('无匹配的智能体团队') : t('暂无智能体团队数据')),
+          !hasActiveFilters && React.createElement('div', { className: 'dshus-agent-hint' }, t('在模型菜单开启智能体团队协作后，这里会显示会话树的任务板与成员用量。'))),
+        rows.map(function (team) {
+          var shown = expanded[team.key] ? team.members : team.members.slice(0, 6)
+          var counts = team.taskCounts || {}
+          var allTasks = Array.isArray(team.tasks) ? team.tasks : []
+          var isBoardOpen = boardOpen[team.key] !== false
+          var activeTaskFilter = boardFilter[team.key] || 'all'
+          var filteredTasks = activeTaskFilter === 'all' ? allTasks : allTasks.filter(function (tk) { return tk.status === activeTaskFilter })
+          var showAllTasks = !!boardMore[team.key]
+          var shownTasks = showAllTasks ? filteredTasks : filteredTasks.slice(0, 4)
+          return React.createElement('section', { key: team.key, className: 'dshus-teams-card' },
+            React.createElement('header', { className: 'dshus-teams-card-head' },
+              React.createElement('div', { className: 'dshus-teams-card-id' },
+                React.createElement('h3', null,
+                  React.createElement('span', null, team.title || String(team.key || '').slice(0, 13)),
+                  modeBadge(team.mode)),
+                team.cwd && React.createElement('div', { className: 'dshus-muted dshus-teams-cwd', 'data-dshus-tip': team.cwd }, team.cwd)),
+              React.createElement('div', { className: 'dshus-teams-card-meta' },
+                React.createElement('span', null, t('{count} 个成员', { count: team.memberCount })),
+                React.createElement('span', null, t('{count} 次请求', { count: fmtExact(team.calls) })),
+                teamCacheBadge(team),
+                React.createElement('strong', null, fmt(team.billed)),
+                React.createElement('span', null, team.cost === null ? t('成本未知') : fmtCost(team.cost)))),
+            teamModelPills(team.models, team.providers, 4),
+            teamTokenBar(team, maxBilled, t('成员用量占比'), true),
+            React.createElement('div', { className: 'dshus-agent-board' },
+              React.createElement('div', { className: 'dshus-agent-board-head' },
+                React.createElement('button', {
+                  type: 'button', className: 'dshus-agent-board-toggle', 'aria-expanded': isBoardOpen,
+                  'data-dshus-tip': isBoardOpen ? t('收起任务板') : t('展开任务板'),
+                  onClick: function () { var next = Object.assign({}, boardOpen); next[team.key] = !isBoardOpen; setBoardOpen(next) },
+                }, React.createElement('span', { className: 'dshus-dash-rank-chev' }, chevronDownIcon(13)), React.createElement('span', null, t('任务板'))),
+                React.createElement('span', { className: 'dshus-muted' }, t('进行中') + ' ' + (counts.inProgress || 0) + ' · ' + t('待处理') + ' ' + (counts.pending || 0) + ' · ' + t('已完成') + ' ' + (counts.completed || 0)),
+                isBoardOpen && allTasks.length > 0 && React.createElement('div', { className: 'dshus-agent-task-filters' },
+                  [
+                    { key: 'all', label: t('全部任务') },
+                    { key: 'in-progress', label: t('进行中') },
+                    { key: 'pending', label: t('待处理') },
+                    { key: 'completed', label: t('已完成') },
+                  ].map(function (tf) {
+                    return React.createElement('button', {
+                      key: tf.key, type: 'button',
+                      className: 'dshus-agent-tfilter' + (activeTaskFilter === tf.key ? ' on' : ''),
+                      onClick: function () { var next = Object.assign({}, boardFilter); next[team.key] = tf.key; setBoardFilter(next) },
+                    }, tf.label)
+                  }))),
+              isBoardOpen && (shownTasks.length > 0
+                ? React.createElement(React.Fragment, null,
+                  shownTasks.map(taskRow),
+                  filteredTasks.length > 4 && React.createElement('button', {
+                    type: 'button', className: 'dshus-teams-more dshus-agent-more-tasks',
+                    onClick: function () { var next = Object.assign({}, boardMore); next[team.key] = !showAllTasks; setBoardMore(next) },
+                  }, showAllTasks ? t('收起任务') : t('展开其余 {count} 个任务', { count: filteredTasks.length - 4 })))
+                : React.createElement('div', { className: 'dshus-muted dshus-agent-notasks' }, t('暂无任务')))),
+            React.createElement('div', { className: 'dshus-agent-members-head' }, t('成员用量')),
+            React.createElement('div', { className: 'dshus-teams-members' }, shown.map(function (member) { return memberRow(team, member) })),
+            team.members.length > 6 && React.createElement('button', { type: 'button', className: 'dshus-teams-more', onClick: function () { var next = Object.assign({}, expanded); next[team.key] = !expanded[team.key]; setExpanded(next) } }, expanded[team.key] ? t('收起清单') : t('展开其余 {count} 个成员', { count: team.members.length - 6 })))
+        }))
+    }
+
+/** Compact Agent Teams card for the sidebar dashboard dialog. Hidden entirely
+ * when no teams exist so the quick view stays quiet for solo users. */
+function DashboardAgentTeamsSection(props) {
+      var api = props.api
+      var live = props.live || {}
+      var all = live.preset === 'all'
+      var fromKey = all ? '' : dashboardDateValue(live.from)
+      var toKey = all ? '' : dashboardDateValue(live.to)
+      var dataState = React.useState(null)
+      var data = dataState[0], setData = dataState[1]
+      var loadingState = React.useState(false)
+      var loading = loadingState[0], setLoading = loadingState[1]
+      var expandedState = React.useState({})
+      var expanded = expandedState[0], setExpanded = expandedState[1]
+      var requestRef = React.useRef(0)
+      function load() {
+        var request = ++requestRef.current
+        setLoading(true)
+        api.agentTeams(all ? { days: 0 } : { from: fromKey, to: toKey })
+          .then(function (body) { if (request !== requestRef.current) return; setData(body); setLoading(false) })
+          .catch(function () { if (request !== requestRef.current) return; setLoading(false) })
+      }
+      React.useEffect(function () { if (props.open) load() }, [props.open, fromKey, toKey, all, props.tick])
+      var rows = data && Array.isArray(data.rows) ? data.rows : []
+      if (rows.length === 0) return null
+      var totals = data.totals || {}
+      return React.createElement('section', { className: 'dshus-dash-rank dshus-dash-teams dshus-dash-agent-teams' },
+        React.createElement('div', { className: 'dshus-dash-logs-head' },
+          React.createElement('h3', null, t('智能体团队')),
+          React.createElement('span', { className: 'dshus-muted' }, t('已开启') + ' ' + fmtExact(totals.modeOnCount || 0) + ' · ' + t('任务') + ' ' + fmtExact(totals.taskCount || 0)),
+          React.createElement('button', { type: 'button', className: 'dshus-icon-btn', 'data-dshus-tip': t('刷新'), 'aria-label': t('刷新'), onClick: load, disabled: loading }, loading ? t('刷新中…') : '↻')),
+        React.createElement('div', { className: 'dshus-dash-teams-body' },
+          rows.slice(0, 2).map(function (team) {
+            var open = !!expanded[team.key]
+            var counts = team.taskCounts || {}
+            return React.createElement('div', { key: team.key, className: 'dshus-teams-card dshus-dash-team-card' },
+              React.createElement('button', {
+                type: 'button', className: 'dshus-dash-team-head', 'aria-expanded': open,
+                onClick: function () { setExpanded(function (prev) { var next = Object.assign({}, prev); next[team.key] = !prev[team.key]; return next }) },
+              },
+                React.createElement('span', { className: 'dshus-dash-rank-chev' }, chevronDownIcon(14)),
+                React.createElement('span', { className: 'dshus-dash-team-name', 'data-dshus-tip': team.title || team.key }, team.title || String(team.key || '').slice(0, 13)),
+                React.createElement('span', { className: 'dshus-agent-badge' + (team.mode === 'on' ? ' on' : '') }, team.mode === 'on' ? t('已开启') : t('未开启')),
+                React.createElement('span', { className: 'dshus-muted' }, t('进行中') + ' ' + (counts.inProgress || 0) + ' · ' + t('待处理') + ' ' + (counts.pending || 0)),
+                teamCacheBadge(team),
+                React.createElement('strong', null, fmt(team.billed))),
+              teamModelPills(team.models, team.providers, 3, true),
+              open && React.createElement('div', { className: 'dshus-teams-members' },
+                team.members.slice(0, 4).map(function (member) {
+                  var name = member.name || member.title || String(member.id || '').slice(0, 13)
+                  var depth = member.role === 'lead' ? 0 : Math.min(3, Math.max(1, Number(member.depth) || 1))
+                  var firstModel = Array.isArray(member.models) && member.models.length > 0 ? member.models[0] : ''
+                  var firstProv = Array.isArray(member.providers) && member.providers.length > 0 ? member.providers[0] : ''
+                  return React.createElement('div', {
+                    key: member.id,
+                    className: 'dshus-teams-member' + (depth > 0 ? ' dshus-agent-member-child' : ''),
+                    style: depth > 0 ? { '--dshus-tree-depth': String(depth) } : undefined,
+                  },
+                    React.createElement('div', { className: 'dshus-teams-member-head' },
+                      React.createElement('span', { className: 'dshus-teams-member-title' },
+                        depth > 0 && React.createElement('span', { className: 'dshus-agent-branch', 'aria-hidden': true }, '└'),
+                        firstModel ? React.createElement(ModelBrandIcon, { name: firstModel, provider: firstProv, size: 13 }) : null,
+                        React.createElement('span', { className: 'dshus-teams-member-name' }, name),
+                        React.createElement('span', { className: 'dshus-agent-role' + (member.role === 'lead' ? ' lead' : '') }, member.role === 'lead' ? t('主导') : t('队友'))),
+                      React.createElement('span', { className: 'dshus-muted' }, t('计费 Token {tokens}', { tokens: fmt(member.billed) }))))
+                })))
+          })))
     }
 
 function UsageStatsSection(props) {
@@ -4683,11 +6209,18 @@ function UsageStatsSection(props) {
       var searchQuery = searchState[0]
       var setSearchQuery = searchState[1]
 
+      // Legend focus: the normalised model name pinned from the shared time-view
+      // legend. It only re-weights the three charts visually — no request is
+      // re-issued, so the view stays consistent with the legend's own merging.
+      var focusState = React.useState('')
+      var focusModel = focusState[0]
+      var setFocusModel = focusState[1]
+
       var tabState = React.useState(props.initialTab || 'usage')
       var tab = tabState[0]
       var setTab = tabState[1]
 
-      var controlState = React.useState({ settings: { autoQuota: false, intervalMinutes: 10, showModelDetails: false, showTokenSpeed: true, showModelDetection: true, showLogs: true, showCosts: true, showRules: true, advancedModelSelect: true, modelSeatColor: 'blue', modelReasoning: true, customQueries: [] } })
+      var controlState = React.useState({ settings: { autoQuota: false, intervalMinutes: 10, showModelDetails: false, showTokenSpeed: true, showModelDetection: true, showLogs: true, showCosts: true, showRules: true, advancedModelSelect: true, modelSeatColor: 'blue', customQueries: [] } })
       var control = controlState[0], setControl = controlState[1]
       // The controls body comes from the host and may lack its settings block:
       // a degraded endpoint or a proxy error page must degrade the page's
@@ -4718,6 +6251,14 @@ function UsageStatsSection(props) {
       var costsVisited = costsVisitedState[0], setCostsVisited = costsVisitedState[1]
       var rulesVisitedState = React.useState(props.initialTab === 'rules')
       var rulesVisited = rulesVisitedState[0], setRulesVisited = rulesVisitedState[1]
+      var teamsVisitedState = React.useState(props.initialTab === 'teams')
+      var teamsVisited = teamsVisitedState[0], setTeamsVisited = teamsVisitedState[1]
+      var agentTeamsVisitedState = React.useState(props.initialTab === 'agent-teams')
+      var agentTeamsVisited = agentTeamsVisitedState[0], setAgentTeamsVisited = agentTeamsVisitedState[1]
+      var logsSessionState = React.useState(null)
+      var logsSession = logsSessionState[0], setLogsSession = logsSessionState[1]
+      var agentTeamsCwdState = React.useState(null)
+      var agentTeamsCwd = agentTeamsCwdState[0], setAgentTeamsCwd = agentTeamsCwdState[1]
       var quickStartState = React.useState(false)
       var quickStartOpen = quickStartState[0], setQuickStartOpen = quickStartState[1]
       var quotaSnapshotsState = React.useState({})
@@ -4740,14 +6281,28 @@ function UsageStatsSection(props) {
         if (next === 'logs') setLogsVisited(true)
         if (next === 'costs') setCostsVisited(true)
         if (next === 'rules') setRulesVisited(true)
+        if (next === 'teams') setTeamsVisited(true)
+        if (next === 'agent-teams') setAgentTeamsVisited(true)
         if (next === 'usage') load()
         setTab(next)
+      }
+      function openSessionLogs(sessionId, label) {
+        if (!sessionId || !showLogs) return
+        setLogsSession({ id: sessionId, label: label || sessionId })
+        changeTab('logs')
+      }
+      function openWorkspaceAgentTeams(cwd, label) {
+        if (!cwd) return
+        setAgentTeamsCwd({ cwd: cwd, label: label || cwd })
+        changeTab('agent-teams')
       }
       function onTabKeyDown(event) {
         var names = ['usage']
         if (showLogs) names.push('logs')
         if (showCosts) names.push('costs')
         if (showRules) names.push('rules')
+        names.push('teams')
+        names.push('agent-teams')
         names.push('quota')
         if (showModelDetection) names.push('detection')
         names.push('control')
@@ -4844,6 +6399,21 @@ function UsageStatsSection(props) {
         var timer = setInterval(loadControls, 30000)
         return function () { clearInterval(timer) }
       }, [tab, configActive])
+      var appearance = useUiAppearance()
+      React.useEffect(function () {
+        var applyTab = function (nextTab) {
+          if (!nextTab) return
+          if (nextTab === 'quota') setQuotaVisited(true)
+          setTab(nextTab)
+        }
+        if (pendingSettingsTab) {
+          var target = pendingSettingsTab
+          pendingSettingsTab = null
+          applyTab(target)
+        }
+        settingsTabListeners.add(applyTab)
+        return function () { settingsTabListeners.delete(applyTab) }
+      }, [])
       function acceptControls(body) {
         setControl(body); syncModelFeaturesFromControls(body); setControlReady(true)
         if (body.settings?.showModelDetection !== true) { setTab(function (previous) { return previous === 'detection' ? 'usage' : previous }); setDetectionVisited(false) }
@@ -5057,9 +6627,32 @@ function UsageStatsSection(props) {
           hourModels = mergedHourModels
         }
       }
-      var chartColorFor = function (key) {
-        if (!chartGroupByModel || key.indexOf('by-model:') !== 0) return colorOf(key)
-        return sharedModelColor(key.slice('by-model:'.length))
+      // Every time view colours a model by its name, so the three charts and the
+      // shared legend can never disagree. Only the synthetic "__all__" /
+      // "__rest__" rows keep their own semantic colour.
+      var chartColorFor = function (key, model) {
+        if (key === '__all__' || key === '__rest__') return colorOf(key)
+        if (key.indexOf('by-model:') === 0) return sharedModelColor(key.slice('by-model:'.length))
+        return model ? sharedModelColor(model) : colorOf(key)
+      }
+      // Legend shared by the three time views: one entry per model name, taken
+      // from the all-history breakdown and coloured by the same resolver.
+      var TIME_LEGEND_LIMIT = 6
+      var legendModels = []
+      if (data) {
+        var legendIndex = Object.create(null)
+        for (var lgi = 0; lgi < byModel.length; lgi++) {
+          var lgItem = byModel[lgi]
+          var lgKey = normModelKey(lgItem.model || lgItem.key)
+          var lgBilled = lgItem.billed || 0
+          if (legendIndex[lgKey] === undefined) {
+            legendIndex[lgKey] = legendModels.length
+            legendModels.push({ key: lgKey, name: modelDisplayName(lgItem.model || lgItem.key), billed: lgBilled })
+          } else {
+            legendModels[legendIndex[lgKey]].billed += lgBilled
+          }
+        }
+        legendModels.sort(function (a, b) { return b.billed - a.billed })
       }
 
       var tools = React.createElement('div', { className: 'dshus-tools' },
@@ -5078,22 +6671,113 @@ function UsageStatsSection(props) {
           usedDays: (data.byDay || []).filter(function (d) { return d.calls > 0 }).length,
           totalBilled: totals.billed,
         }
-        // 概览指标在同一行内展示，相邻两项之间以竖线分割。
-        var stat = function (v, k, opts) {
-          opts = opts || {}
-          var display = typeof v === 'number' ? (opts.exact ? fmtExact(v) : fmt(v)) : v
-          return React.createElement('div', { className: 'dshus-stat' + (opts.cls ? ' ' + opts.cls : '') },
-            React.createElement('div', { className: 'v', 'data-dshus-tip': typeof v === 'number' ? fmtExact(v) : undefined }, display),
-            React.createElement('div', { className: 'k' }, k),
-          )
+        var favorite = overview.recentModel
+        var todayBilled = Number(overview.todayBilled != null ? overview.todayBilled : (data.byHour || []).reduce(function (sum, h) { return sum + (h.billed || 0) }, 0)) || 0
+        var peakDaily = Number(overview.peakDailyBilled) || 0
+        // Dates are tz-local (the same keys byDay carries), so the mini trend
+        // ends on the user's "today" rather than on the UTC day.
+        var todayOrdinal = Date.parse(new Date(Date.now() - tz * 60000).toISOString().slice(0, 10) + 'T00:00:00Z') / 86400000
+        var yesterdayBucket = dayMap.get(new Date((todayOrdinal - 1) * 86400000).toISOString().slice(0, 10))
+        var yesterdayBilled = yesterdayBucket ? yesterdayBucket.billed || 0 : 0
+        var deltaPct = yesterdayBilled > 0 ? Math.round((todayBilled - yesterdayBilled) / yesterdayBilled * 100) : null
+        var deltaText = deltaPct === null ? '' : t('较昨日 {delta}', { delta: (deltaPct > 0 ? '+' : '') + deltaPct + '%' })
+        var heroSub = overview.peakDay && peakDaily > 0
+          ? t('历史单日峰值 {peak} · 今日占 {pct}', { peak: fmt(peakDaily), pct: Math.round(todayBilled / peakDaily * 100) + '%' })
+          : t('仅本地')
+        var heroTip = fmtExact(todayBilled) + (overview.peakDay && peakDaily > 0 ? ' · ' + overview.peakDay + ' ' + fmtExact(peakDaily) : '')
+        // 14-day mini trend under the headline number: zero-filled so a quiet day
+        // still occupies its slot and the shape stays honest.
+        var sparkValues = []
+        for (var si = 13; si >= 0; si--) {
+          var sparkBucket = dayMap.get(new Date((todayOrdinal - si) * 86400000).toISOString().slice(0, 10))
+          sparkValues.push(sparkBucket ? sparkBucket.billed || 0 : 0)
         }
-        cards = React.createElement('div', { className: 'dshus-statbar dshus-overview-bar', role: 'group', 'aria-label': t('概览指标') },
-          stat(overview.todayBilled, t('今日tokens数')),
-          stat(overview.usedDays, t('使用天数'), { exact: true }),
-          stat(overview.totalBilled, t('累计tokens数')),
+        var sparkMax = 0
+        for (var smi = 0; smi < sparkValues.length; smi++) if (sparkValues[smi] > sparkMax) sparkMax = sparkValues[smi]
+        var sparkPoints = sparkValues.map(function (value, index) {
+          return [4 + index * (192 / (sparkValues.length - 1)), 58 - (sparkMax > 0 ? (value / sparkMax) * 50 : 0)]
+        })
+        var sparkLine = sparkPoints.map(function (point) { return point.join(',') }).join(' ')
+        var sparkLast = sparkPoints[sparkPoints.length - 1]
+        var sparkEl = React.createElement('svg', { className: 'dshus-spark', viewBox: '0 0 200 64', preserveAspectRatio: 'none', 'aria-hidden': true },
+          React.createElement('defs', null,
+            React.createElement('linearGradient', { id: 'dshus-spark-fill', x1: 0, y1: 0, x2: 0, y2: 1 },
+              React.createElement('stop', { offset: 0, stopColor: 'var(--dshus-accent, #4f8bff)', stopOpacity: 0.34 }),
+              React.createElement('stop', { offset: 1, stopColor: 'var(--dshus-accent, #4f8bff)', stopOpacity: 0 }),
+            ),
+          ),
+          React.createElement('polygon', { points: '4,60 ' + sparkLine + ' 196,60', fill: 'url(#dshus-spark-fill)' }),
+          React.createElement('polyline', { points: sparkLine, fill: 'none', style: { stroke: 'var(--dshus-accent, #4f8bff)' }, strokeWidth: 2, vectorEffect: 'non-scaling-stroke', strokeLinejoin: 'round' }),
+          React.createElement('circle', { cx: sparkLast[0], cy: sparkLast[1], r: 3.5, style: { fill: 'var(--dshus-accent, #4f8bff)' }, strokeWidth: 1.5 }),
+        )
+        var bentoItems = [
+          {
+            key: 'days',
+            label: t('使用天数'),
+            value: fmtExact(overview.usedDays || 0),
+            sub: (overview.currentStreak || overview.longestStreak)
+              ? t('连续 {current} 天 · 最长 {longest} 天', { current: overview.currentStreak || 0, longest: overview.longestStreak || 0 })
+              : t('仅本地'),
+            tip: fmtExact(overview.usedDays || 0),
+          },
+          {
+            key: 'total',
+            label: t('累计tokens数'),
+            value: fmt(overview.totalBilled != null ? overview.totalBilled : totals.billed),
+            sub: t('仅本地'),
+            tip: fmtExact(overview.totalBilled != null ? overview.totalBilled : totals.billed),
+          },
+          {
+            key: 'cache',
+            label: t('缓存命中率'),
+            value: Number.isFinite(overview.cacheHitRate) ? (overview.cacheHitRate * 100).toFixed(1) + '%' : '—',
+            sub: t('仅本地'),
+            tip: t('缓存读取占全部输入的比例'),
+          },
+          {
+            key: 'task',
+            label: t('最长任务时长'),
+            value: fmtTaskDuration(overview.longestTaskMs),
+            sub: t('单轮完整耗时'),
+            tip: t('有完整起止记录的已结束单轮任务，包含工具调用和等待。'),
+          },
+          {
+            key: 'favorite',
+            label: t('最近常使用模型'),
+            value: favorite ? React.createElement(React.Fragment, null,
+              React.createElement(ModelBrandIcon, { name: favorite.model, size: 16 }),
+              React.createElement('span', null, favorite.model)) : '—',
+            sub: favorite ? t('近 7 天调用 {calls} 次', { calls: fmtExact(favorite.calls) }) : t('暂无数据'),
+            tip: favorite ? t('近 7 天调用 {calls} 次 · {providers}', { calls: fmtExact(favorite.calls), providers: (favorite.providers || []).join(' · ') }) : t('暂无数据'),
+            cls: 'dshus-favorite-model',
+          },
+        ]
+        cards = React.createElement('div', { className: 'dshus-overview', role: 'group', 'aria-label': t('概览指标') },
+          React.createElement('div', { className: 'dshus-overview-hero' },
+            React.createElement('div', { className: 'dshus-hero-main' },
+              React.createElement('div', { className: 'dshus-bento-k' }, t('今日tokens数')),
+              React.createElement('div', { className: 'dshus-hero-v', 'data-dshus-tip': heroTip },
+                fmt(todayBilled),
+                deltaText ? React.createElement('small', null, deltaText) : null,
+              ),
+              React.createElement('div', { className: 'dshus-bento-sub' }, heroSub),
+            ),
+            sparkEl,
+          ),
+          React.createElement('div', { className: 'dshus-spark-cap' },
+            React.createElement('span', null, t('14 天前')),
+            React.createElement('span', null, t('今日')),
+          ),
+          React.createElement('div', { className: 'dshus-bento-grid dshus-sec-row' }, bentoItems.map(function (item) {
+            return React.createElement('div', { key: item.key, className: 'dshus-bento-card' },
+              React.createElement('div', { className: 'dshus-bento-k' }, item.label),
+              React.createElement('div', { className: 'dshus-bento-v' + (item.cls ? ' ' + item.cls : ''), 'data-dshus-tip': item.tip }, item.value),
+              React.createElement('div', { className: 'dshus-bento-sub' }, item.sub),
+            )
+          })),
         )
       } else {
-        cards = React.createElement('div', { className: 'dshus-muted' }, t('暂无数据'))
+        cards = loading ? React.createElement(UsageSkeleton, { rows: 5 }) : React.createElement(EmptyState, { text: t('暂无数据'), hint: t('发起一次对话后，这里会显示每小时用量') })
       }
 
       // Filter models for the breakdown table
@@ -5121,23 +6805,26 @@ function UsageStatsSection(props) {
           React.createElement('td', null,
             React.createElement('div', { className: 'dshus-table-model-cell' },
               React.createElement('span', { className: 'dshus-donut-dot', style: { background: mColor } }),
+              !isRest ? React.createElement(ModelBrandIcon, { name: m.model, provider: m.provider, size: 14 }) : null,
               React.createElement('span', null, label),
             ),
           ),
-          React.createElement('td', { 'data-dshus-tip': fmtExact(m.billed || 0), style: { textAlign: 'right', fontWeight: 600 } }, fmt(m.billed || 0)),
-          React.createElement('td', { style: { textAlign: 'right' } }, formatPct(pct)),
-          React.createElement('td', { className: 'dshus-table-bar-cell' },
-            React.createElement('div', { className: 'dshus-table-bar-bg' },
-              React.createElement('div', { className: 'dshus-table-bar-fill', style: { width: Math.min(100, Math.max(1, pct)) + '%', background: mColor } }),
+          React.createElement('td', { 'data-dshus-tip': fmtExact(m.billed || 0), className: 'dshus-table-num-strong' }, fmt(m.billed || 0)),
+          React.createElement('td', { className: 'dshus-table-share' },
+            React.createElement('div', { className: 'dshus-table-share-row' },
+              React.createElement('span', { className: 'dshus-table-share-pct' }, formatPct(pct)),
+              React.createElement('div', { className: 'dshus-table-bar-bg' },
+                React.createElement('div', { className: 'dshus-table-bar-fill', style: { width: Math.min(100, Math.max(1, pct)) + '%', background: mColor } }),
+              ),
             ),
           ),
-          React.createElement('td', { style: { textAlign: 'right', color: 'var(--dsw-alias-label-caption, #9ca3af)', fontSize: 11.5 } },
-            m.lastTime ? fmtInTz(m.lastTime, tz) : (isRest ? '—' : t('近期调用')),
+          React.createElement('td', { className: 'dshus-table-time', 'data-dshus-tip': m.lastTime ? fmtInTz(m.lastTime, tz) : undefined },
+            m.lastTime ? fmtRelative(m.lastTime, tz) : (isRest ? '—' : t('近期调用')),
           ),
         )
       })
 
-      return React.createElement('div', { className: 'dshus-page' + (props.embedded ? ' dshus-plugin-controls' : ''), ref: pageRef, 'data-plugin-controls': props.embedded ? 'usage-stats' : undefined },
+      return React.createElement('div', { className: 'dshus-page' + (props.embedded ? ' dshus-plugin-controls' : ''), ref: pageRef, 'data-dshus-theme': appearance.theme, 'data-dshus-accent': appearance.accent, 'data-plugin-controls': props.embedded ? 'usage-stats' : undefined },
         React.createElement('div', { className: 'dshus-toolbar' },
         !props.embedded && React.createElement('div', { className: 'dshus-head' },
           React.createElement('div', { className: 'dshus-brand' },
@@ -5153,6 +6840,8 @@ function UsageStatsSection(props) {
           showLogs && React.createElement('button', { id: 'dshus-tab-logs', type: 'button', role: 'tab', 'aria-selected': tab === 'logs', 'aria-controls': 'dshus-logs-panel', tabIndex: tab === 'logs' ? 0 : -1, className: 'dshus-tab' + (tab === 'logs' ? ' on' : ''), onClick: function () { changeTab('logs') }, onKeyDown: onTabKeyDown }, t('日志')),
           showCosts && React.createElement('button', { id: 'dshus-tab-costs', type: 'button', role: 'tab', 'aria-selected': tab === 'costs', 'aria-controls': 'dshus-costs-panel', tabIndex: tab === 'costs' ? 0 : -1, className: 'dshus-tab' + (tab === 'costs' ? ' on' : ''), onClick: function () { changeTab('costs') }, onKeyDown: onTabKeyDown }, t('成本')),
           showRules && React.createElement('button', { id: 'dshus-tab-rules', type: 'button', role: 'tab', 'aria-selected': tab === 'rules', 'aria-controls': 'dshus-rules-panel', tabIndex: tab === 'rules' ? 0 : -1, className: 'dshus-tab' + (tab === 'rules' ? ' on' : ''), onClick: function () { changeTab('rules') }, onKeyDown: onTabKeyDown }, t('规则')),
+          React.createElement('button', { id: 'dshus-tab-teams', type: 'button', role: 'tab', 'aria-selected': tab === 'teams', 'aria-controls': 'dshus-teams-panel', tabIndex: tab === 'teams' ? 0 : -1, className: 'dshus-tab' + (tab === 'teams' ? ' on' : ''), onClick: function () { changeTab('teams') }, onKeyDown: onTabKeyDown }, t('工作区用量')),
+          React.createElement('button', { id: 'dshus-tab-agent-teams', type: 'button', role: 'tab', 'aria-selected': tab === 'agent-teams', 'aria-controls': 'dshus-agent-teams-panel', tabIndex: tab === 'agent-teams' ? 0 : -1, className: 'dshus-tab' + (tab === 'agent-teams' ? ' on' : ''), onClick: function () { changeTab('agent-teams') }, onKeyDown: onTabKeyDown }, t('智能体团队')),
           React.createElement('button', { id: 'dshus-tab-quota', type: 'button', role: 'tab', 'aria-selected': tab === 'quota', 'aria-controls': 'dshus-quota-panel', tabIndex: tab === 'quota' ? 0 : -1, className: 'dshus-tab' + (tab === 'quota' ? ' on' : ''), onClick: function () { changeTab('quota') }, onKeyDown: onTabKeyDown }, t('配额')),
           showModelDetection && React.createElement('button', { id: 'dshus-tab-detection', type: 'button', role: 'tab', 'aria-selected': tab === 'detection', 'aria-controls': 'dshus-detection-panel', tabIndex: tab === 'detection' ? 0 : -1, className: 'dshus-tab' + (tab === 'detection' ? ' on' : ''), onClick: function () { changeTab('detection') }, onKeyDown: onTabKeyDown }, t('检测')),
           React.createElement('button', { id: 'dshus-tab-control', type: 'button', role: 'tab', 'aria-selected': tab === 'control', 'aria-controls': 'dshus-control-panel', tabIndex: tab === 'control' ? 0 : -1, className: 'dshus-tab' + (tab === 'control' ? ' on' : ''), onClick: function () { changeTab('control') }, onKeyDown: onTabKeyDown }, t('控制')),
@@ -5170,60 +6859,110 @@ function UsageStatsSection(props) {
             React.createElement('span', null, t('当前模型筛选：{model}', { model: displayedModel })),
             React.createElement('button', { type: 'button', className: 'dshus-btn', onClick: function () { changeModel('') } }, t('清除筛选'))),
 
-        /* Area 1: 概览指标 */
+        /* Area 1: 概览指标 — directly visible 3x2 left-aligned Bento grid */
         React.createElement('div', { className: 'dshus-module' },
-          React.createElement('h3', null,
-            React.createElement('button', { type: 'button', className: 'dshus-overview-toggle', 'aria-expanded': overviewExpanded, 'aria-controls': 'dshus-overview-details', onClick: function () { setOverviewExpanded(!overviewExpanded) } },
-              t('概览指标'),
-              React.createElement('svg', { className: 'dshus-overview-chevron', viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
-                React.createElement('path', { d: 'M4 6.5 8 10.5 12 6.5' })))),
-          cards,
-          React.createElement('div', { id: 'dshus-overview-details', className: 'dshus-overview-details', hidden: !overviewExpanded },
-            React.createElement(OverviewDetails, { overview: data && data.overview })),
-          React.createElement('div', { className: 'dshus-setting-help', role: 'status' }, t('本地会话统计'), ' · ', t('上次同步：{time}', { time: fmtFetched(data && data.syncedAt) })),
+          React.createElement('h3', null, t('概览指标')),
+          totals ? (function () {
+            var ov = data.overview || {}
+            var todayVal = Number(ov.todayBilled != null ? ov.todayBilled : (data.byHour || []).reduce(function (sum, h) { return sum + (h.billed || 0) }, 0)) || 0
+            var peakVal = Number(ov.peakDailyBilled) || 0
+            var totalVal = ov.totalBilled != null ? ov.totalBilled : totals.billed
+            var vialPct = peakVal > 0 ? Math.min(100, (todayVal / peakVal) * 100) : (Number.isFinite(ov.cacheHitRate) ? ov.cacheHitRate * 100 : (todayVal > 0 ? 50 : 0))
+            var vialCaption = peakVal > 0 ? t('今日 / 峰值') : (Number.isFinite(ov.cacheHitRate) ? t('缓存水位') : t('今日水位'))
+            var vialTone = peakVal > 0 ? (vialPct >= 80 ? 'high' : 'mid') : 'healthy'
+            var vialTip = peakVal > 0
+              ? t('今日用量占历史单日峰值比例（{today} / {peak}）· 点击轻晃液面', { today: fmt(todayVal), peak: fmt(peakVal) })
+              : t('今日用量活跃水位 · 点击轻晃液面')
+            return React.createElement(React.Fragment, null,
+              cards,
+              // One strip carries the trend indicators: the vial leads, the
+              // insights sit inline in the same surface, and the metaphor
+              // sentence drops to muted sub-copy under them.
+              React.createElement('div', { className: 'dshus-overview-strip' },
+                React.createElement(OpticalVial, {
+                  pct: vialPct,
+                  tone: vialTone,
+                  caption: vialCaption,
+                  ariaLabel: vialCaption + ' ' + Math.round(vialPct) + '%',
+                  tip: vialTip,
+                  compact: true,
+                }),
+                React.createElement('div', { className: 'dshus-overview-strip-body' },
+                  React.createElement(UsageInsightsRibbon, {
+                    overview: ov,
+                    byHour: data.byHour,
+                    showCache: false,
+                    showModel: false,
+                    plain: true,
+                  }),
+                  React.createElement('div', { className: 'dshus-overview-sub' },
+                    React.createElement(TokenMetaphorLine, { totalTokens: totalVal }),
+                  ),
+                ),
+              ),
+            )
+          })() : cards,
+          React.createElement('div', { className: 'dshus-local-foot', role: 'status' }, t('仅统计本机已保存会话（不含云端）'), ' · ', t('上次同步：{time}', { time: fmtFetched(data && data.syncedAt) })),
           displayedModel && React.createElement('p', { className: 'dshus-setting-help' }, t('概览为全部历史；图表按当前模型筛选。')),
         ),
 
-        /* Area 2: 今日Token用量 */
-        React.createElement('div', { className: 'dshus-module' },
-          React.createElement('h3', null,
-            t('今日Token用量'),
-            React.createElement('div', { className: 'dshus-range', style: { marginLeft: 'auto' }, 'aria-label': t('今日Token用量统计模式') },
-              React.createElement('button', { type: 'button', className: 'dshus-range-btn' + (!chartGroupByModel ? ' on' : ''), onClick: function () { setChartGroupByModel(false) } }, t('供应商·模型')),
-              React.createElement('button', { type: 'button', className: 'dshus-range-btn' + (chartGroupByModel ? ' on' : ''), onClick: function () { setChartGroupByModel(true) } }, t('按模型')),
+        /* Area 2: 时间视图 — 今日柱状 / 热力图 / 每日趋势共用一张卡、一套图例 */
+        React.createElement('div', { className: 'dshus-module dshus-time-module' },
+          React.createElement('h3', null, t('时间视图')),
+          legendModels.length > 0 && React.createElement('div', { className: 'dshus-time-legend', role: 'group', 'aria-label': t('模型图例') },
+            legendModels.slice(0, TIME_LEGEND_LIMIT).map(function (entry) {
+              var focused = focusModel === entry.key
+              return React.createElement('button', {
+                type: 'button', className: 'dshus-time-legend-item' + (focused ? ' on' : ''), key: entry.key,
+                'aria-pressed': focused,
+                'data-dshus-tip': entry.name + ' · ' + fmtExact(entry.billed) + ' tokens',
+                onClick: function () { setFocusModel(focused ? '' : entry.key) },
+              },
+                React.createElement(ModelBrandIcon, { name: entry.name, size: 14 }),
+                React.createElement('span', { className: 'dshus-time-legend-dot', style: { background: sharedModelColor(entry.name) } }),
+                React.createElement('span', { className: 'dshus-time-legend-name' }, entry.name),
+              )
+            }),
+            legendModels.length > TIME_LEGEND_LIMIT && React.createElement('span', { className: 'dshus-time-legend-more' },
+              t('其他 {count} 项', { count: legendModels.length - TIME_LEGEND_LIMIT }),
             ),
           ),
-          React.createElement(Bars, { hourModels: hourModels, byHour: data ? data.byHour : [], colorOf: chartColorFor }),
-        ),
-
-        /* Area 3: 使用量热力图 */
-        React.createElement('div', { className: 'dshus-module' },
-          React.createElement('h3', null,
-            t('使用量热力图'),
-            React.createElement('div', { className: 'dshus-head-tools' },
-              React.createElement(HeatPager, {
-                info: heatInfo,
-                onStep: stepHeatPage,
-              }),
-              React.createElement('div', { className: 'dshus-range dshus-heat-modes', 'aria-label': t('热力图时长') },
-                React.createElement('button', { type: 'button', className: 'dshus-range-btn' + (heatMode === 'daily' ? ' on' : ''), onClick: function () { setHeatNav({ mode: 'daily', index: 0 }); setHeatInfo(null); setHeatMode('daily') } }, t('每日')),
-                React.createElement('button', { type: 'button', className: 'dshus-range-btn' + (heatMode === 'weekly' ? ' on' : ''), onClick: function () { setHeatNav({ mode: 'weekly', index: 0 }); setHeatInfo(null); setHeatMode('weekly') } }, t('每周')),
+          React.createElement('section', { className: 'dshus-time-block' },
+            React.createElement('h4', { className: 'dshus-time-head' },
+              t('今日Token用量'),
+              React.createElement('div', { className: 'dshus-range', style: { marginLeft: 'auto' }, 'aria-label': t('今日Token用量统计模式') },
+                React.createElement('button', { type: 'button', className: 'dshus-range-btn' + (!chartGroupByModel ? ' on' : ''), onClick: function () { setChartGroupByModel(false) } }, t('供应商·模型')),
+                React.createElement('button', { type: 'button', className: 'dshus-range-btn' + (chartGroupByModel ? ' on' : ''), onClick: function () { setChartGroupByModel(true) } }, t('按模型')),
               ),
             ),
+            React.createElement(Bars, { hourModels: hourModels, byHour: data ? data.byHour : [], colorOf: chartColorFor, focusKey: focusModel }),
           ),
-          React.createElement(Heatmap, { dayMap: dayMap, dayModelMap: dayModelMap, days: 0, mode: heatMode, tz: tz, colorOf: colorOf, modelKey: displayedModel, syncedAt: data && data.syncedAt, loadDayModels: loadDayModels, pageIndex: heatPageIndex, onPageInfo: reportHeatInfo }),
-        ),
-
-        /* Area 4: 每日Token趋势图 */
-        React.createElement('div', { className: 'dshus-module' },
-          React.createElement('h3', null,
-            t('每日Token趋势图'),
-            React.createElement('div', { className: 'dshus-range', style: { marginLeft: 'auto' }, 'aria-label': t('每日Token趋势时长') },
-              React.createElement('button', { type: 'button', className: 'dshus-range-btn' + (trendPeriod === 'week' ? ' on' : ''), onClick: function () { setTrendPeriod('week') } }, t('7天')),
-              React.createElement('button', { type: 'button', className: 'dshus-range-btn' + (trendPeriod === 'month' ? ' on' : ''), onClick: function () { setTrendPeriod('month') } }, t('30天')),
+          React.createElement('section', { className: 'dshus-time-block' },
+            React.createElement('h4', { className: 'dshus-time-head' },
+              t('使用量热力图'),
+              React.createElement('div', { className: 'dshus-head-tools' },
+                React.createElement(HeatPager, {
+                  info: heatInfo,
+                  onStep: stepHeatPage,
+                }),
+                React.createElement('div', { className: 'dshus-range dshus-heat-modes', 'aria-label': t('热力图时长') },
+                  React.createElement('button', { type: 'button', className: 'dshus-range-btn' + (heatMode === 'daily' ? ' on' : ''), onClick: function () { setHeatNav({ mode: 'daily', index: 0 }); setHeatInfo(null); setHeatMode('daily') } }, t('每日')),
+                  React.createElement('button', { type: 'button', className: 'dshus-range-btn' + (heatMode === 'weekly' ? ' on' : ''), onClick: function () { setHeatNav({ mode: 'weekly', index: 0 }); setHeatInfo(null); setHeatMode('weekly') } }, t('每周')),
+                ),
+              ),
             ),
+            React.createElement(Heatmap, { dayMap: dayMap, dayModelMap: dayModelMap, days: 0, mode: heatMode, tz: tz, colorOf: colorOf, modelKey: displayedModel, syncedAt: data && data.syncedAt, loadDayModels: loadDayModels, pageIndex: heatPageIndex, onPageInfo: reportHeatInfo, focusKey: focusModel }),
           ),
-          React.createElement(DailyTrend, { dayMap: dayMap, dayModelMap: dayModelMap, colorOf: colorOf, tz: tz, period: trendPeriod }),
+          React.createElement('section', { className: 'dshus-time-block' },
+            React.createElement('h4', { className: 'dshus-time-head' },
+              t('每日Token趋势图'),
+              React.createElement('div', { className: 'dshus-range', style: { marginLeft: 'auto' }, 'aria-label': t('每日Token趋势时长') },
+                React.createElement('button', { type: 'button', className: 'dshus-range-btn' + (trendPeriod === 'week' ? ' on' : ''), onClick: function () { setTrendPeriod('week') } }, t('7天')),
+                React.createElement('button', { type: 'button', className: 'dshus-range-btn' + (trendPeriod === 'month' ? ' on' : ''), onClick: function () { setTrendPeriod('month') } }, t('30天')),
+              ),
+            ),
+            React.createElement(DailyTrend, { dayMap: dayMap, dayModelMap: dayModelMap, colorOf: chartColorFor, tz: tz, period: trendPeriod, focusKey: focusModel }),
+          ),
         ),
 
         controlSettings.showTokenSpeed !== false && React.createElement(TokenSpeedRanking, { speeds: data && data.tokenSpeeds, loading: loading && !data }),
@@ -5253,7 +6992,7 @@ function UsageStatsSection(props) {
             onSelect: groupByModel ? undefined : function (key) { changeModel(key === model ? '' : key) },
           }),
           React.createElement('div', { className: 'dshus-model-toolbar' },
-            React.createElement('span', { style: { fontSize: 13, fontWeight: 400, color: 'var(--dsw-alias-label-secondary, #4b5563)' } },
+            React.createElement('span', { className: 'dshus-model-toolbar-count' },
               t('模型用量清单 ({count})', { count: tableModels.length }),
             ),
             React.createElement('input', {
@@ -5270,37 +7009,41 @@ function UsageStatsSection(props) {
                 React.createElement('tr', null,
                   React.createElement('th', null, t('模型名称')),
                   React.createElement('th', null, t('用量 Tokens')),
-                  React.createElement('th', null, t('占比')),
-                  React.createElement('th', { className: 'dshus-table-bar-cell' }, t('分布条')),
+                  React.createElement('th', { className: 'dshus-table-share' }, t('占比')),
                   React.createElement('th', null, t('最后活跃时间')),
                 ),
               ),
               React.createElement('tbody', null,
                 tableRows.length > 0 ? tableRows : React.createElement('tr', null,
-                  React.createElement('td', { colSpan: 5, style: { textAlign: 'center', color: 'var(--dsw-alias-label-tertiary, #6b7280)', padding: '16px 0' } }, t('没有找到匹配的模型')),
+                  React.createElement('td', { colSpan: 4, className: 'dshus-table-empty' }, t('没有找到匹配的模型')),
                 ),
               ),
             ),
           ),
-          (!filterText && tableModels.length > 1) && React.createElement('div', { style: { textAlign: 'center', marginTop: 10 } },
+          (!filterText && tableModels.length > 1) && React.createElement('div', { className: 'dshus-table-more' },
             React.createElement('button', {
               type: 'button',
               className: 'dshus-btn',
               onClick: function () { setTableExpanded(!tableExpanded) },
-              style: { fontSize: 12, height: 28, padding: '0 16px', margin: '0 auto' }
             }, tableExpanded ? t('收起清单') : t('展开其余 {count} 个模型', { count: tableModels.length - 1 }))
           ),
         ),
 
         ),
         showLogs && logsVisited && React.createElement('div', { id: 'dshus-logs-panel', role: 'tabpanel', 'aria-labelledby': 'dshus-tab-logs', tabIndex: 0, hidden: tab !== 'logs' },
-          React.createElement(LogsPanel, { api: api, active: tab === 'logs' }),
+          React.createElement(LogsPanel, { api: api, active: tab === 'logs', sessionFilter: logsSession, onClearSessionFilter: function () { setLogsSession(null) } }),
         ),
         showCosts && costsVisited && React.createElement('div', { id: 'dshus-costs-panel', role: 'tabpanel', 'aria-labelledby': 'dshus-tab-costs', tabIndex: 0, hidden: tab !== 'costs' },
           React.createElement(CostsPanel, { api: api, active: tab === 'costs' }),
         ),
         showRules && rulesVisited && React.createElement('div', { id: 'dshus-rules-panel', role: 'tabpanel', 'aria-labelledby': 'dshus-tab-rules', tabIndex: 0, hidden: tab !== 'rules' },
           React.createElement(RulesPanel, { api: api, active: tab === 'rules' }),
+        ),
+        teamsVisited && React.createElement('div', { id: 'dshus-teams-panel', role: 'tabpanel', 'aria-labelledby': 'dshus-tab-teams', tabIndex: 0, hidden: tab !== 'teams' },
+          React.createElement(TeamsPanel, { api: api, active: tab === 'teams', onOpenSessionLogs: showLogs ? openSessionLogs : null, onOpenWorkspaceTeams: openWorkspaceAgentTeams }),
+        ),
+        agentTeamsVisited && React.createElement('div', { id: 'dshus-agent-teams-panel', role: 'tabpanel', 'aria-labelledby': 'dshus-tab-agent-teams', tabIndex: 0, hidden: tab !== 'agent-teams' },
+          React.createElement(AgentTeamsPanel, { api: api, active: tab === 'agent-teams', workspaceFilter: agentTeamsCwd, onClearWorkspaceFilter: function () { setAgentTeamsCwd(null) }, onOpenSessionLogs: showLogs ? openSessionLogs : null }),
         ),
         quotaVisited && React.createElement('div', { id: 'dshus-quota-panel', className: 'dshus-quota-panel', role: 'tabpanel', 'aria-labelledby': 'dshus-tab-quota', tabIndex: 0, hidden: tab !== 'quota', 'data-empty-label': t('连接模型服务后，可读取的配额会显示在这里') },
           quotaError && React.createElement('div', { className: 'dshus-error', role: 'alert' }, uiError(quotaError)),
@@ -5354,9 +7097,6 @@ function UsageDisplayControls(props) {
         React.createElement('button', { type: 'button', role: 'switch', className: 'dshus-switch' + (enabled ? ' on' : ''), 'aria-label': t(entry[1]), 'aria-checked': enabled, disabled: !ready || saving, onClick: function () { save(entry[0], !enabled) } }))
     }))
 }
-
-// __DSH_USAGE_STATS_REASONING_SETTINGS__
-var reasoningSettings = typeof createReasoningSettings === 'function' ? createReasoningSettings(React, t, useLocaleRevision) : null
 
 var SEAT_STYLE_ID = 'dsh-usage-stats-seat-styles'
 
@@ -5424,6 +7164,242 @@ function seatClamp(rect, vw, vh, margin) {
       return { shift: Math.round(shift), maxHeight: maxHeight }
     }
 
+/**
+ * Measure the real visible clipping box around an element (handling split-pane
+ * overflow containers and opaque sidebars like the right-side terminal panel).
+ */
+function seatClipBounds(el) {
+      var win = typeof window !== 'undefined' ? window : null
+      var vw = win && win.innerWidth > 0 ? win.innerWidth : 1280
+      var vh = win && win.innerHeight > 0 ? win.innerHeight : 800
+      var bounds = { left: 8, right: vw - 8, top: 8, bottom: vh - 8 }
+      if (!el || !win || typeof win.getComputedStyle !== 'function') return bounds
+      var docBody = typeof document !== 'undefined' ? document.body : null
+      var docEl = typeof document !== 'undefined' ? document.documentElement : null
+      for (var parent = el.parentElement; parent && parent !== docBody && parent !== docEl; parent = parent.parentElement) {
+        var cs
+        try { cs = win.getComputedStyle(parent) } catch (e) { continue }
+        if (!cs) continue
+        var ox = cs.overflowX || cs.overflow || ''
+        var oy = cs.overflowY || cs.overflow || ''
+        var contain = cs.contain || ''
+        var clipX = /(?:hidden|clip|scroll|auto)/.test(ox) || /(?:paint|strict|content)/.test(contain)
+        var clipY = /(?:hidden|clip|scroll|auto)/.test(oy) || /(?:paint|strict|content)/.test(contain)
+        var r = null
+        if (clipX || clipY || parent.nextElementSibling) {
+          try { r = parent.getBoundingClientRect() } catch (e) { r = null }
+        }
+        if (!r || !(r.width > 0) || !(r.height > 0)) continue
+        if (clipX) {
+          bounds.left = Math.max(bounds.left, r.left + 8)
+          bounds.right = Math.min(bounds.right, r.right - 8)
+        }
+        if (clipY) {
+          bounds.top = Math.max(bounds.top, r.top + 8)
+          bounds.bottom = Math.min(bounds.bottom, r.bottom - 8)
+        }
+        // Detect an opaque full-height sibling split pane (e.g. Terminal pane on the right)
+        // that can paint over overflowing children even when the left pane is overflow:visible.
+        var sib = parent.nextElementSibling
+        if (sib && r.width < vw - 120 && typeof sib.getBoundingClientRect === 'function') {
+          try {
+            var sr = sib.getBoundingClientRect()
+            if (sr && sr.width >= 180 && sr.height >= vh * 0.5 && sr.left >= r.right - 12 && sr.left <= r.right + 20) {
+              var scs = win.getComputedStyle(sib)
+              var bg = scs ? String(scs.backgroundColor || '') : ''
+              var opaque = bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)'
+              if (opaque || (scs && scs.zIndex && scs.zIndex !== 'auto')) {
+                bounds.right = Math.min(bounds.right, sr.left - 8)
+              }
+            }
+          } catch (e) { /* sibling check is best-effort */ }
+        }
+      }
+      return bounds
+    }
+
+/**
+ * Compute side ('right'|'left'), clamped width, max-height, and vertical top
+ * offset for a side flyout attached to `.rs2-menu`.
+ *
+ * `opts.anchor === 'top'` (provider flyout): aligns flush with the top provider
+ * header (`top: 0`) when space permits, shifting upward only by the exact bottom
+ * overflow when `.rs2-menu` sits near the bottom edge so the flyout never clips
+ * past the viewport bottom and always overlaps the top provider trigger row.
+ * `opts.anchor === 'bottom'` (usage thumbnail): grows upward from menu bottom.
+ */
+function seatFlyoutLayout(menu, preferredWidth, preferredMaxHeight, opts) {
+      opts = opts || {}
+      var anchor = opts.anchor === 'top' ? 'top' : 'bottom'
+      var fallback = { side: 'right', width: preferredWidth, maxHeight: preferredMaxHeight, top: 0 }
+      if (!menu || typeof menu.getBoundingClientRect !== 'function') return fallback
+      var rect
+      try { rect = menu.getBoundingClientRect() } catch (e) { return fallback }
+      if (!rect || !(rect.width > 0)) return fallback
+      var bounds = seatClipBounds(menu)
+      var gap = 8
+      var spaceRight = Math.floor(bounds.right - rect.right - gap)
+      var spaceLeft = Math.floor(rect.left - bounds.left - gap)
+      var side = 'right'
+      if (spaceRight < preferredWidth && spaceLeft > spaceRight) {
+        side = 'left'
+      }
+      var availW = side === 'right' ? spaceRight : spaceLeft
+      var width = availW > 0 ? Math.max(180, Math.min(preferredWidth, availW)) : preferredWidth
+      if (anchor === 'top') {
+        var availSpan = Math.floor(bounds.bottom - bounds.top - 8)
+        var maxH = availSpan > 0 ? Math.max(160, Math.min(preferredMaxHeight, availSpan)) : preferredMaxHeight
+        var itemCount = Number(opts.itemCount) || 0
+        var estHeight = itemCount > 0 ? Math.min(maxH, Math.max(112, itemCount * 37 + 58)) : maxH
+        var top = 0
+        if (rect.top + estHeight > bounds.bottom) {
+          top = Math.round(bounds.bottom - (rect.top + estHeight))
+        }
+        var minTop = Math.round(bounds.top - rect.top)
+        if (top < minTop) top = minTop
+        if (top > 0) top = 0
+        return { side: side, width: width, maxHeight: maxH, top: top }
+      }
+      var bottomEdge = Math.min(rect.bottom, bounds.bottom)
+      var availH = Math.floor(bottomEdge - bounds.top - 4)
+      var maxHeight = availH > 0 ? Math.max(160, Math.min(preferredMaxHeight, availH)) : preferredMaxHeight
+      return { side: side, width: width, maxHeight: maxHeight, top: 0 }
+    }
+
+var seatUsagePreviewCache = { data: null, at: 0, inflight: null }
+
+var seatModelMetaCache = { data: {}, at: 0, inflight: null }
+
+function fetchSeatModelMetadata(force) {
+      var now = Date.now()
+      if (!force && seatModelMetaCache.at > 0 && (now - seatModelMetaCache.at) < 15000) {
+        return Promise.resolve(seatModelMetaCache.data)
+      }
+      if (seatModelMetaCache.inflight) return seatModelMetaCache.inflight
+      if (typeof fetch !== 'function') return Promise.resolve(seatModelMetaCache.data)
+      var req = Promise.resolve().then(function () {
+        return fetch('/api/dsh-usage-stats/model-metadata' + (force ? '?fresh=1' : ''), { headers: { accept: 'application/json' } })
+      }).then(function (response) {
+        return response && typeof response.json === 'function' ? response.json() : null
+      }).then(function (body) {
+        seatModelMetaCache.inflight = null
+        if (body && body.models && typeof body.models === 'object') {
+          seatModelMetaCache.data = body.models
+          seatModelMetaCache.at = Date.now()
+        }
+        return seatModelMetaCache.data
+      }, function () {
+        seatModelMetaCache.inflight = null
+        return seatModelMetaCache.data
+      })
+      seatModelMetaCache.inflight = req
+      return req
+    }
+
+function fetchSeatUsagePreview() {
+      var now = Date.now()
+      if (seatUsagePreviewCache.data && (now - seatUsagePreviewCache.at) < 15000) {
+        return Promise.resolve(seatUsagePreviewCache.data)
+      }
+      if (seatUsagePreviewCache.inflight) return seatUsagePreviewCache.inflight
+      var today = dashboardRange('today', now)
+      var apiClient = new UsageApi()
+      var req = Promise.resolve(apiClient.dashboard({ from: today.from, to: today.to, pageSize: 1 })).then(function (body) {
+        seatUsagePreviewCache.inflight = null
+        if (body && typeof body === 'object') {
+          seatUsagePreviewCache.data = body
+          seatUsagePreviewCache.at = Date.now()
+        }
+        return body
+      }, function () {
+        seatUsagePreviewCache.inflight = null
+        return seatUsagePreviewCache.data
+      })
+      seatUsagePreviewCache.inflight = req
+      return req
+    }
+
+function SeatUsageThumbnail(props) {
+      var data = props.data || null
+      var metric = props.metric || 'cost'
+      var setMetric = props.onSelectMetric
+      var totals = (data && data.totals) || null
+      var series = (data && Array.isArray(data.series)) ? data.series : []
+      var now = Date.now()
+      var today = dashboardRange('today', now)
+      var rangeFrom = (data && data.from) || today.from
+      var rangeTo = (data && data.to) || today.to
+      var cacheText = totals && typeof totals.cacheHitRate === 'number' ? (totals.cacheHitRate * 100).toFixed(1) + '%' : '—'
+      var kpis = [
+        { key: 'cost', label: t('总成本'), value: totals ? dashboardMetricText(totals, 'cost') : '—', sub: dashboardCostNote(totals) },
+        { key: 'calls', label: t('总请求数'), value: totals ? fmtExact(totals.calls) : '0', sub: t('所选时间区间') },
+        { key: 'billed', label: t('真实消耗 Tokens'), value: totals ? fmt(totals.billed) : '0', sub: t('仅本地') },
+        { key: 'cache', label: t('缓存命中率'), value: cacheText, sub: t('仅本地') },
+      ]
+      // Map hourly series onto a clean 24-hour (00:00..23:00) grid matching Image 1
+      var hourMap = {}
+      for (var si = 0; si < series.length; si++) {
+        var pt = series[si]
+        var hr = new Date(Number(pt && pt.key)).getHours()
+        if (Number.isInteger(hr) && hr >= 0 && hr < 24) hourMap[hr] = pt
+      }
+      var buckets = []
+      var maxVal = 0
+      for (var h = 0; h < 24; h++) {
+        var bucket = hourMap[h] || null
+        var val = bucket ? dashboardMetricValue(bucket, metric) : 0
+        if (val !== null && val > maxVal) maxVal = val
+        buckets.push({ hour: h, label: dashboardPad(h) + ':00', point: bucket, value: val })
+      }
+      var axisMax = metric === 'cache' ? 100 : (maxVal > 0 ? dashboardNiceMax(maxVal) : 0)
+      var metricLabel = metric === 'calls' ? t('请求数') : metric === 'billed' ? t('Tokens') : metric === 'cache' ? t('缓存命中率') : t('成本')
+      var totalText = totals ? dashboardMetricText(totals, metric) : (metric === 'cost' ? '$0' : metric === 'cache' ? '—' : '0')
+      var rangeText = dashboardRangeShort(rangeFrom) + ' — ' + dashboardRangeShort(rangeTo)
+      var axisLabels = props.narrow ? ['00:00', '06:00', '12:00', '18:00', '23:00'] : ['00:00', '04:00', '08:00', '12:00', '16:00', '20:00', '23:00']
+      return React.createElement(React.Fragment, null,
+        React.createElement('div', { className: 'rs2-up-grid', role: 'tablist', 'aria-label': t('今日用量概览') },
+          kpis.map(function (card) {
+            var active = card.key === metric
+            return React.createElement('button', {
+              key: card.key,
+              type: 'button',
+              role: 'tab',
+              className: 'rs2-up-card',
+              'aria-selected': active,
+              'data-active': active ? '1' : '0',
+              onClick: function (event) { event.stopPropagation(); if (typeof setMetric === 'function') setMetric(card.key) },
+            },
+              React.createElement('span', { className: 'rs2-up-k' }, card.label),
+              React.createElement('strong', { className: 'rs2-up-v' }, card.value),
+              React.createElement('span', { className: 'rs2-up-sub' }, card.sub))
+          })),
+        React.createElement('div', { className: 'rs2-up-chart' },
+          React.createElement('div', { className: 'rs2-up-chart-head' },
+            React.createElement('span', { className: 'rs2-up-chart-title' }, metricLabel + ' · ' + t('按小时')),
+            React.createElement('span', { className: 'rs2-up-chart-range' }, rangeText),
+            React.createElement('strong', { className: 'rs2-up-chart-total' }, totalText),
+            React.createElement('button', {
+              type: 'button',
+              className: 'rs2-up-open-btn',
+              onClick: function (event) { event.stopPropagation(); if (typeof props.onOpenFull === 'function') props.onOpenFull() },
+            }, t('完整仪表盘') + ' ›')),
+          React.createElement('div', { className: 'rs2-up-bars', role: 'img', 'aria-label': metricLabel + ' · ' + t('按小时') },
+            buckets.map(function (b) {
+              var hasVal = b.value !== null && b.value > 0 && axisMax > 0
+              var pct = hasVal ? Math.max(8, Math.min(100, Math.round((b.value / axisMax) * 100))) : 0
+              var tipVal = b.point ? dashboardMetricText(b.point, metric) : (metric === 'cost' ? '$0' : metric === 'cache' ? '—' : '0')
+              return React.createElement('div', {
+                key: b.hour,
+                className: 'rs2-up-bar-col',
+                'data-dshus-tip': b.label + ' · ' + tipVal,
+              }, hasVal
+                ? React.createElement('span', { className: 'rs2-up-bar-fill', style: { height: pct + '%' } })
+                : React.createElement('span', { className: 'rs2-up-bar-zero' }))
+            })),
+          React.createElement('div', { className: 'rs2-up-axis', 'aria-hidden': true },
+            axisLabels.map(function (lbl) { return React.createElement('span', { key: lbl }, lbl) }))))
+    }
+
 function SeatDataIcon() {
       return React.createElement('svg', {
         viewBox: '0 0 16 16', width: '16', height: '16', fill: 'none',
@@ -5457,6 +7433,80 @@ function SeatCaretIcon() {
         React.createElement('path', { d: 'M6.2 4l4 4-4 4', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', fill: 'none' }))
     }
 
+/** Two-person glyph for the Agent Teams toggle. */
+function SeatTeamIcon(props) {
+      var solidOn = Boolean(props && props.solid)
+      return React.createElement('svg', { viewBox: '0 0 16 16', width: '15', height: '15', fill: 'none', 'aria-hidden': true },
+        React.createElement('circle', { cx: '5.8', cy: '5', r: '2.1', stroke: 'currentColor', 'stroke-width': '1.3', fill: solidOn ? 'currentColor' : 'none' }),
+        React.createElement('path', { d: 'M1.9 12.6c0-2 1.7-3.5 3.9-3.5s3.9 1.5 3.9 3.5', stroke: 'currentColor', 'stroke-width': '1.3', 'stroke-linecap': 'round', fill: solidOn ? 'currentColor' : 'none' }),
+        React.createElement('path', { d: 'M10.4 3.3a2.1 2.1 0 0 1 0 4.1', stroke: 'currentColor', 'stroke-width': '1.3', 'stroke-linecap': 'round', fill: solidOn ? 'currentColor' : 'none' }),
+        React.createElement('path', { d: 'M11.9 9.5c1.3.4 2.2 1.5 2.2 2.9', stroke: 'currentColor', 'stroke-width': '1.3', 'stroke-linecap': 'round', fill: solidOn ? 'currentColor' : 'none' }))
+    }
+
+/** Compact status mark on the collapsed trigger: team collaboration is on. */
+function SeatTeamMark(props) {
+      var mode = props.useProjection('agentTeam')
+      if (mode === undefined || mode === null || mode.enabled !== true) return null
+      return React.createElement('span', {
+        className: 'rs2-trigger-team',
+        role: 'img',
+        'aria-label': t('智能体团队协作已开启'),
+        'data-dshus-tip': t('智能体团队协作已开启'),
+      }, React.createElement(SeatTeamIcon, { solid: true }))
+    }
+
+/**
+ * Agent Teams switch for the advanced pane.
+ *
+ * The official switch lives in `conversation.input.model.options`, a section of
+ * the model menu this seat replaces; without this badge a user could no longer
+ * reach the session's team setting. The projection is the source of truth: the
+ * badge paints only when the host exposes `agentTeam`, and it mirrors the saved
+ * value instead of optimistically flipping on click.
+ */
+function SeatTeamBadge(props) {
+      var mode = props.useProjection('agentTeam')
+      var modelSelection = props.useProjection('modelSelection')
+      // Team mode belongs to root sessions. Addressed and listed subagent
+      // sessions must not offer it, matching the official switch.
+      var addressedChild = typeof props.useSession === 'function'
+        ? props.useSession(function (snapshot) { return !!snapshot && snapshot.subagent !== null && snapshot.subagent !== undefined })
+        : false
+      var listedChild = typeof props.useSessions === 'function'
+        ? props.useSessions(function (state) {
+          return !!(state && state.byId && state.byId[props.sessionId] && state.byId[props.sessionId].origin === 'subagent')
+        })
+        : false
+      if (addressedChild || listedChild) return null
+      if (mode === undefined || mode === null) return null
+      var enabled = mode.enabled === true
+      var pending = props.pending === true
+      var locked = props.locked === true
+      var tip = pending ? t('正在切换智能体团队协作…')
+        : locked ? t('当前会话已锁定，无法切换智能体团队协作')
+          : enabled ? t('关闭智能体团队协作（可能影响缓存复用与 Token 开销）')
+            : t('开启智能体团队协作')
+      return React.createElement('button', {
+        type: 'button',
+        className: 'rs2-team' + (enabled ? ' rs2-team-on' : '') + (pending || locked ? ' rs2-team-busy' : ''),
+        'aria-label': tip,
+        'aria-pressed': enabled ? 'true' : 'false',
+        'aria-busy': pending ? 'true' : undefined,
+        disabled: pending || locked,
+        'data-dshus-tip': tip,
+        onClick: function (event) {
+          event.stopPropagation()
+          if (pending || locked) return
+          var next = !enabled
+          // Disabling after the session has already used a model can invalidate
+          // prompt cache and raise later token costs, so ask first — the same
+          // guard the official switch applies.
+          var needsConfirm = !next && modelSelection !== undefined && modelSelection !== null && modelSelection.lastUsed !== null
+          props.onToggle(next, needsConfirm)
+        },
+      }, React.createElement(SeatTeamIcon, { solid: enabled }))
+    }
+
 function seatReadEnabledPref() {
       try { return localStorage.getItem(SEAT_ENABLED_KEY) === '1' } catch (error) { return false }
     }
@@ -5465,10 +7515,74 @@ function seatWriteEnabledPref(value) {
       try { localStorage.setItem(SEAT_ENABLED_KEY, value ? '1' : '0') } catch (error) { /* startup hint is best-effort */ }
     }
 
+var SEAT_LAST_MODEL_KEY = 'dshus.seatLastModel.v1'
+
+function seatStorage() {
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage) return localStorage
+      } catch (e) { /* ignore */ }
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) return window.localStorage
+      } catch (e) { /* ignore */ }
+      return null
+    }
+
+function seatReadLastModelPref() {
+      try {
+        var storage = seatStorage()
+        if (!storage || typeof storage.getItem !== 'function') return { global: null, byProvider: {} }
+        var raw = storage.getItem(SEAT_LAST_MODEL_KEY)
+        if (!raw) return { global: null, byProvider: {} }
+        var parsed = JSON.parse(raw)
+        if (!parsed || typeof parsed !== 'object') return { global: null, byProvider: {} }
+        var byProvider = parsed.byProvider && typeof parsed.byProvider === 'object' ? parsed.byProvider : {}
+        var globalPick = parsed.global && typeof parsed.global === 'object' && parsed.global.provider && parsed.global.model ? parsed.global : null
+        return { global: globalPick, byProvider: byProvider }
+      } catch (error) {
+        return { global: null, byProvider: {} }
+      }
+    }
+
+function seatWriteLastModelPref(provider, model, reasoningEffort, updateGlobal) {
+      if (!provider || !model) return
+      try {
+        var storage = seatStorage()
+        if (!storage || typeof storage.setItem !== 'function') return
+        var pref = seatReadLastModelPref()
+        var nextEntry = { model: String(model) }
+        if (reasoningEffort !== undefined && reasoningEffort !== null && reasoningEffort !== '') {
+          nextEntry.reasoningEffort = String(reasoningEffort)
+        }
+        pref.byProvider[String(provider)] = nextEntry
+        if (updateGlobal !== false || !pref.global) {
+          var nextGlobal = { provider: String(provider), model: String(model) }
+          if (nextEntry.reasoningEffort !== undefined) nextGlobal.reasoningEffort = nextEntry.reasoningEffort
+          pref.global = nextGlobal
+        }
+        storage.setItem(SEAT_LAST_MODEL_KEY, JSON.stringify(pref))
+      } catch (error) { /* persistence is best-effort */ }
+    }
+
+function seatResolveSelectionInGroups(groups, saved) {
+      if (!saved || !saved.provider || !saved.model || !Array.isArray(groups) || !groups.length) return null
+      var entry = seatFindEntry(groups, saved.provider, saved.model)
+      if (!entry) return null
+      var out = { provider: saved.provider, model: saved.model }
+      if (saved.reasoningEffort !== undefined && entry.reasoning && Array.isArray(entry.reasoning.efforts)) {
+        if (entry.reasoning.efforts.some(function (x) { return x.id === saved.reasoningEffort })) {
+          out.reasoningEffort = saved.reasoningEffort
+        }
+      }
+      if (out.reasoningEffort === undefined && entry.reasoning && entry.reasoning.defaultEffort !== undefined) {
+        out.reasoningEffort = entry.reasoning.defaultEffort
+      }
+      return out
+    }
+
 // Effort levels render in English on purpose (like the reference card in the
 // design video): the badge reads as a compact model spec, and a stable Latin
 // label keeps its width predictable across levels.
-var SEAT_EFFORT_EN = { auto: 'Auto', default: 'Default', none: 'Off', off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' }
+var SEAT_EFFORT_EN = { default: 'Default', none: 'Off', off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', extra: 'Extra', max: 'Max' }
 
 function seatEffortLabel(id, name) {
       if (id !== undefined) {
@@ -5479,18 +7593,17 @@ function seatEffortLabel(id, name) {
         var trimmed = String(name).trim()
         if (trimmed) return trimmed.charAt(0).toUpperCase() + trimmed.slice(1)
       }
-      return id === undefined ? 'Auto' : String(id)
+      return id === undefined ? '' : String(id)
     }
 
 function seatEffortStops(reasoning) {
       var stops = []
-      // Keep the selectable unspecified effort even when an adapter reports
-      // the current selection as a concrete effort.
-      if (reasoning.defaultEffort === undefined) {
-        stops.push({ id: undefined, label: 'Auto' })
-      }
-      for (var i = 0; i < reasoning.efforts.length; i++) {
-        stops.push({ id: reasoning.efforts[i].id, label: seatEffortLabel(reasoning.efforts[i].id, reasoning.efforts[i].name) })
+      var list = reasoning && Array.isArray(reasoning.efforts) ? reasoning.efforts : []
+      for (var i = 0; i < list.length; i++) {
+        var item = list[i]
+        if (!item || item.id === undefined || item.id === null) continue
+        if (String(item.id).toLowerCase() === 'auto') continue
+        stops.push({ id: item.id, label: seatEffortLabel(item.id, item.name) })
       }
       return stops
     }
@@ -5548,13 +7661,16 @@ function SeatSlider(props) {
       var valueRef = React.useRef(value)
       valueRef.current = value
       var max = Math.max(count - 1, 1)
+      var ratio = count > 1 ? Math.max(0, Math.min(1, value / max)) : 1
       var isMax = count > 1 && value === count - 1
+      var tier = isMax ? 'max' : ratio >= 0.6 ? 'high' : ratio > 0 ? 'mid' : 'low'
+      var pct = Math.round(ratio * 100) + '%'
       function posToIndex(clientX) {
         var el = trackRef.current
         if (!el) return valueRef.current
         var rect = dragRectRef.current || el.getBoundingClientRect()
-        var ratio = Math.min(1, Math.max(0, (clientX - rect.left - 11) / Math.max(rect.width - 22, 1)))
-        return Math.round(ratio * max)
+        var pos = Math.min(1, Math.max(0, (clientX - rect.left - 13) / Math.max(rect.width - 26, 1)))
+        return Math.round(pos * max)
       }
       function previewIndex(index) {
         if (index === valueRef.current) return
@@ -5566,42 +7682,90 @@ function SeatSlider(props) {
         tickEls.push(React.createElement('span', {
           key: 't' + i,
           className: 'rs2-tick-shell',
-          style: { '--rs2-p': String(i / max), '--rs2-delay': (i * 0.07).toFixed(2) + 's' },
+          style: { '--rs2-p': String(count > 1 ? i / max : 0), '--rs2-delay': (i * 0.07).toFixed(2) + 's' },
         }, React.createElement('span', {
           className: 'rs2-tick' + (i <= value ? ' rs2-tick-on' : ''),
         })))
       }
-      var streamEls = []
-      if (isMax) {
-        for (var s = 0; s < 18; s++) {
-          var duration = 3.6 + seatPrand(s, 6) * 1.8
-          streamEls.push(React.createElement('span', {
+      // Every level carries live particle motion; higher stops accelerate
+      // screen-space particle velocity, increase density/glow, and shift the
+      // active fill gradient smoothly along the palette progression.
+      var fillStreamEls = []
+      var starEls = []
+      var ambientEls = []
+      var speedTrackPerSec = 0.08 + Math.pow(ratio, 1.35) * 0.42
+      if (ratio > 0) {
+        var fillSpan = Math.max(0.24, 0.12 + 0.88 * ratio)
+        var baseDuration = fillSpan / speedTrackPerSec
+        var streamCount = Math.round(10 + ratio * 16)
+        for (var s = 0; s < streamCount; s++) {
+          var duration = baseDuration * (0.82 + seatPrand(s, 6) * 0.40)
+          var dotRoll = seatPrand(s, 3)
+          var dotSz = dotRoll < 0.48 ? 1.6 : dotRoll < 0.82 ? 2.3 : 3.0
+          var dotAlpha = (0.58 + ratio * 0.24 + seatPrand(s, 9) * 0.18).toFixed(2)
+          fillStreamEls.push(React.createElement('span', {
             key: 's' + s,
             className: 'rs2-stream',
             style: {
-              '--rs2-y': (15 + seatPrand(s, 2) * 70).toFixed(1) + '%',
-              '--rs2-size': (seatPrand(s, 3) < 0.7 ? 1.5 : 2) + 'px',
+              '--rs2-y': (14 + seatPrand(s, 2) * 70).toFixed(1) + '%',
+              '--rs2-size': dotSz.toFixed(1) + 'px',
+              '--rs2-alpha': dotAlpha,
               '--rs2-duration': duration.toFixed(2) + 's',
               '--rs2-delay': (-seatPrand(s, 7) * duration).toFixed(2) + 's',
             },
           }, React.createElement('span', { className: 'rs2-stream-dot' })))
         }
+        var starCount = Math.round(4 + ratio * 8)
+        var twinkleBase = 3.2 - ratio * 1.4
+        for (var st = 0; st < starCount; st++) {
+          var starSz = seatPrand(st, 29) < 0.45 ? 1.8 : seatPrand(st, 29) < 0.82 ? 2.5 : 3.2
+          var twinkleDur = twinkleBase * (0.85 + seatPrand(st, 19) * 0.35)
+          starEls.push(React.createElement('span', {
+            key: 'st' + st,
+            className: 'rs2-star-speck',
+            style: {
+              left: (6 + seatPrand(st, 11) * 80).toFixed(1) + '%',
+              top: (16 + seatPrand(st, 17) * 66).toFixed(1) + '%',
+              '--rs2-star-sz': starSz.toFixed(1) + 'px',
+              '--rs2-twinkle': twinkleDur.toFixed(2) + 's',
+              animationDelay: (-seatPrand(st, 23) * twinkleDur).toFixed(2) + 's',
+            },
+          }))
+        }
+      } else {
+        for (var a = 0; a < 8; a++) {
+          var ambDur = 9.0 + seatPrand(a, 14) * 4.2
+          ambientEls.push(React.createElement('span', {
+            key: 'a' + a,
+            className: 'rs2-stream rs2-stream-ambient',
+            style: {
+              '--rs2-y': (18 + seatPrand(a, 5) * 64).toFixed(1) + '%',
+              '--rs2-size': (seatPrand(a, 8) < 0.6 ? 1.6 : 2.1) + 'px',
+              '--rs2-alpha': (0.28 + seatPrand(a, 12) * 0.20).toFixed(2),
+              '--rs2-duration': ambDur.toFixed(2) + 's',
+              '--rs2-delay': (-seatPrand(a, 15) * ambDur).toFixed(2) + 's',
+            },
+          }, React.createElement('span', { className: 'rs2-stream-dot' })))
+        }
       }
-      var p = String(max === 0 ? 0 : value / max)
+      var p = String(count > 1 ? value / max : 1)
       var kids = [React.createElement('div', { key: 'rail', className: 'rs2-rail' },
-        React.createElement('div', { className: 'rs2-fill' }),
-        tickEls,
-        streamEls)]
-      kids.push(React.createElement('div', { key: 'thumb', className: 'rs2-knob', style: { borderRadius: '50%' } }))
+        ambientEls,
+        React.createElement('div', { className: 'rs2-fill' }, fillStreamEls, starEls),
+        tickEls)]
+      kids.push(React.createElement('div', { key: 'thumb', className: 'rs2-knob', style: { borderRadius: '50%' } },
+        React.createElement('svg', { viewBox: '0 0 24 24', width: '100%', height: '100%', 'aria-hidden': true },
+          React.createElement('circle', { cx: 12, cy: 12, r: 11.2, fill: '#ffffff', stroke: 'rgba(15,23,42,.15)', strokeWidth: 0.9 }))))
       return React.createElement('div', {
         ref: trackRef,
         className: 'rs2-track' + (isMax ? ' rs2-max' : '') + (dragVisual ? ' rs2-dragging' : ''),
+        'data-tier': tier,
         role: 'slider',
         'aria-label': t('推理强度'),
         'aria-valuemin': 0,
         'aria-valuemax': max,
         'aria-valuenow': value,
-        style: { '--rs2-p': p },
+        style: { '--rs2-p': p, '--rs2-pct': pct },
         onPointerDown: function (event) {
           event.preventDefault()
           try { event.currentTarget.setPointerCapture(event.pointerId) } catch (error) { /* capture is best-effort */ }
@@ -5674,23 +7838,209 @@ function ModelSeatBody(props) {
       var openState = React.useState(false)
       var open = openState[0]
       var setOpen = openState[1]
-      var modeState = React.useState('advanced')
-      var mode = modeState[0]
-      var setMode = modeState[1]
+      var providerFilterState = React.useState(null)
+      var providerFilter = providerFilterState[0]
+      var setProviderFilter = providerFilterState[1]
+      var provOpenState = React.useState(false)
+      var provOpen = provOpenState[0]
+      var setProvOpen = provOpenState[1]
+      var provPinnedState = React.useState(false)
+      var provPinned = provPinnedState[0]
+      var setProvPinned = provPinnedState[1]
+      var provLayoutState = React.useState({ side: 'right', width: 238, maxHeight: 440, top: 0 })
+      var provLayout = provLayoutState[0]
+      var setProvLayout = provLayoutState[1]
+      var usageOpenState = React.useState(false)
+      var usageOpen = usageOpenState[0]
+      var setUsageOpen = usageOpenState[1]
+      var usageLayoutState = React.useState({ side: 'left', width: 476, maxHeight: 300, top: 0 })
+      var usageLayout = usageLayoutState[0]
+      var setUsageLayout = usageLayoutState[1]
+      var usageDataState = React.useState(seatUsagePreviewCache.data)
+      var usageData = usageDataState[0]
+      var setUsageData = usageDataState[1]
+      var modelMetaState = React.useState(seatModelMetaCache.data)
+      var modelMeta = modelMetaState[0]
+      var setModelMeta = modelMetaState[1]
+      var usageMetricState = React.useState('cost')
+      var usageMetric = usageMetricState[0]
+      var setUsageMetric = usageMetricState[1]
+      var modelSearchState = React.useState('')
+      var modelSearch = modelSearchState[0]
+      var setModelSearch = modelSearchState[1]
+      var provTimerRef = React.useRef(null)
+      var usageTimerRef = React.useRef(null)
+      var mountedRef = React.useRef(true)
+      var listViewState = React.useState(function () {
+        try {
+          return typeof window !== 'undefined' && window.localStorage && window.localStorage.getItem('dshus.seatView.v1') === 'grid' ? 'grid' : 'list'
+        } catch (e) { return 'list' }
+      })
+      var listView = listViewState[0]
+      var setListView = listViewState[1]
+      function toggleListView() {
+        var next = listView === 'grid' ? 'list' : 'grid'
+        setListView(next)
+        try {
+          if (typeof window !== 'undefined' && window.localStorage && typeof window.localStorage.setItem === 'function') {
+            window.localStorage.setItem('dshus.seatView.v1', next)
+          }
+        } catch (e) { /* ignore */ }
+      }
+      function clearProvTimer() {
+        if (provTimerRef.current !== null) {
+          if (typeof clearTimeout === 'function') clearTimeout(provTimerRef.current)
+          provTimerRef.current = null
+        }
+      }
+      function clearUsageTimer() {
+        if (usageTimerRef.current !== null) {
+          if (typeof clearTimeout === 'function') clearTimeout(usageTimerRef.current)
+          usageTimerRef.current = null
+        }
+      }
+      function measureFlyout(preferredWidth, preferredMaxHeight, opts) {
+        var root = rootRef.current
+        var menu = root && typeof root.querySelector === 'function' ? root.querySelector('.rs2-menu') : null
+        return seatFlyoutLayout(menu, preferredWidth, preferredMaxHeight, opts)
+      }
+      function updateLayout(setter, next) {
+        setter(function (prev) {
+          if (prev && prev.side === next.side && prev.width === next.width && prev.maxHeight === next.maxHeight && prev.top === next.top) return prev
+          return next
+        })
+      }
+      function openProvFlyout(pin) {
+        clearProvTimer()
+        clearUsageTimer()
+        setUsageOpen(false)
+        var groupCount = state && Array.isArray(state.groups) ? state.groups.length : 0
+        updateLayout(setProvLayout, measureFlyout(238, 440, { anchor: 'top', itemCount: groupCount }))
+        setProvOpen(true)
+        if (pin === true) setProvPinned(true)
+      }
+      function scheduleCloseProvFlyout() {
+        clearProvTimer()
+        if (provPinned) return
+        if (typeof setTimeout === 'function') {
+          provTimerRef.current = setTimeout(function () {
+            provTimerRef.current = null
+            setProvOpen(false)
+          }, 140)
+        } else {
+          setProvOpen(false)
+        }
+      }
+      function openUsagePreview() {
+        clearUsageTimer()
+        clearProvTimer()
+        setProvOpen(false)
+        setProvPinned(false)
+        updateLayout(setUsageLayout, measureFlyout(476, 300))
+        setUsageOpen(true)
+        fetchSeatUsagePreview().then(function (body) {
+          if (mountedRef.current && body) setUsageData(body)
+        })
+      }
+      function scheduleCloseUsagePreview() {
+        clearUsageTimer()
+        if (typeof setTimeout === 'function') {
+          usageTimerRef.current = setTimeout(function () {
+            usageTimerRef.current = null
+            setUsageOpen(false)
+          }, 150)
+        } else {
+          setUsageOpen(false)
+        }
+      }
+      React.useEffect(function () {
+        mountedRef.current = true
+        return function () {
+          mountedRef.current = false
+          clearProvTimer()
+          clearUsageTimer()
+        }
+      }, [])
       var optState = React.useState(null)
       var opt = optState[0]
       var setOpt = optState[1]
       var failureState = React.useState(null)
       var failure = failureState[0]
       var setFailure = failureState[1]
+      // Agent Teams state is kept beside the model-switch failure so both
+      // outcomes use the same in-place alert row instead of closing the menu.
+      var teamPendingState = React.useState(false)
+      var teamPending = teamPendingState[0]
+      var setTeamPending = teamPendingState[1]
+      var teamConfirmState = React.useState(false)
+      var teamConfirm = teamConfirmState[0]
+      var setTeamConfirm = teamConfirmState[1]
+      var teamFailureState = React.useState(null)
+      var teamFailure = teamFailureState[0]
+      var setTeamFailure = teamFailureState[1]
       var rootRef = React.useRef(null)
       var selectingRef = React.useRef(false)
       // Latest staged/committed context, read by handlers (outside click, trigger
       // click) that fire long after the render that registered them.
       var seatLive = React.useRef(null)
       var listRef = React.useRef(null)
+      var provListRef = React.useRef(null)
+      var autoRestoredSessionRef = React.useRef('')
+      var useSeatLayoutEffect = React.useLayoutEffect || React.useEffect
+      // Record active session model per-provider so switching back restores it;
+      // keep global default intact unless it was empty (only explicit picks move global).
       React.useEffect(function () {
-        if (!open || mode !== 'models') return
+        var cur = state && state.current
+        if (cur && cur.provider && cur.model && !state.defaultModel) {
+          seatWriteLastModelPref(cur.provider, cur.model, cur.reasoningEffort, false)
+        }
+      }, [state && state.defaultModel, state && state.current && state.current.provider, state && state.current && state.current.model, state && state.current && state.current.reasoningEffort])
+      // On a brand-new session with no projected model yet, restore the user's last
+      // explicitly used model if it still exists in the catalog.
+      React.useEffect(function () {
+        if (!props.available || !state || state.status !== 'ready' || !Array.isArray(state.groups) || !state.groups.length) return
+        var sid = String(props.sessionId || '__new__')
+        if (autoRestoredSessionRef.current === sid) return
+        var saved = seatResolveSelectionInGroups(state.groups, seatReadLastModelPref().global)
+        if (!saved) return
+        if (state.defaultModel === true) {
+          autoRestoredSessionRef.current = sid
+          var hostDef = seatCatalog.value && seatCatalog.value.default
+          var matchesHost = hostDef && hostDef.provider === saved.provider && hostDef.model === saved.model && (hostDef.reasoningEffort || '') === (saved.reasoningEffort || '')
+          if (!matchesHost && !seatDefaultChoices[props.sessionId]) {
+            seatSaveDefaultModel(saved).then(function (resp) {
+              if (resp && resp.ok !== false && resp.persisted !== false && seatCatalog.value) {
+                seatCatalog.value.default = (resp && resp.selection) || saved
+              }
+            }).catch(function () {})
+          }
+          return
+        }
+        if (state.current === null && typeof props.select === 'function') {
+          autoRestoredSessionRef.current = sid
+          Promise.resolve(props.select(saved)).catch(function () {})
+        }
+      }, [props.available, props.sessionId, state && state.status, state && state.defaultModel, state && state.current, state && state.groups && state.groups.length])
+      // Scroll the active provider cleanly into view when the provider flyout opens.
+      useSeatLayoutEffect(function () {
+        if (!provOpen) return
+        var list = provListRef.current
+        if (!list || typeof list.querySelector !== 'function') return
+        var active = list.querySelector('[data-active="1"]')
+        if (!active) return
+        try {
+          if (typeof active.getBoundingClientRect === 'function' && typeof list.getBoundingClientRect === 'function') {
+            var lr = list.getBoundingClientRect()
+            var ar = active.getBoundingClientRect()
+            var targetTop = list.scrollTop + (ar.top - lr.top) - (list.clientHeight / 2) + (active.clientHeight / 2)
+            list.scrollTop = Math.max(0, Math.round(targetTop))
+          } else if (typeof active.scrollIntoView === 'function') {
+            active.scrollIntoView({ block: 'center' })
+          }
+        } catch (error) { /* scrolling is cosmetic */ }
+      }, [provOpen, providerFilter, state && state.current && state.current.provider])
+      React.useEffect(function () {
+        if (!open) return
         var list = listRef.current
         if (!list || typeof list.querySelector !== 'function') return
         var selected = list.querySelector('[data-selected="1"]')
@@ -5700,15 +8050,21 @@ function ModelSeatBody(props) {
           var selectedRect = selected.getBoundingClientRect()
           list.scrollTop = list.scrollTop + (selectedRect.top - listRect.top) - list.clientHeight / 2 + selected.clientHeight / 2
         } catch (error) { /* scrolling is cosmetic */ }
-      }, [open, mode])
+      }, [open, providerFilter, listView])
+      React.useEffect(function () {
+        if (!open) return
+        fetchSeatModelMetadata(false).then(function (models) {
+          if (mountedRef.current && models && typeof models === 'object') setModelMeta(models)
+        })
+      }, [open])
       /**
        * Keep the popover inside the viewport on narrow screens.
        *
-       * The menu's CSS anchor follows the trigger center. Re-measure when it
-       * opens or the model directory changes, then shift only if that centered
-       * box crosses a viewport edge. Height is capped on short windows.
+       * The menu's CSS anchor follows the trigger center. Re-measure before
+       * paint when it opens or the model directory changes, then shift only if
+       * that centered box crosses a viewport edge. Height is capped on short windows.
        */
-      React.useEffect(function () {
+      useSeatLayoutEffect(function () {
         if (!open) return undefined
         var root = rootRef.current
         if (!root || typeof root.querySelector !== 'function') return undefined
@@ -5726,13 +8082,15 @@ function ModelSeatBody(props) {
             var fix = seatClamp(rect, win.innerWidth, win.innerHeight)
             if (fix.shift) menu.style.transform = 'translateX(calc(-50% + ' + fix.shift + 'px))'
             if (fix.maxHeight) menu.style.maxHeight = fix.maxHeight + 'px'
+            if (provOpen) updateLayout(setProvLayout, seatFlyoutLayout(menu, 238, 440, { anchor: 'top', itemCount: state && Array.isArray(state.groups) ? state.groups.length : 0 }))
+            if (usageOpen) updateLayout(setUsageLayout, seatFlyoutLayout(menu, 476, 300, { anchor: 'bottom' }))
           } catch (error) { /* clamping is cosmetic */ }
         }
         apply()
         win.addEventListener('resize', apply)
         return function () { win.removeEventListener('resize', apply) }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-      }, [open, mode, state])
+      }, [open, providerFilter, listView, state, provOpen, usageOpen])
       React.useEffect(function () {
         if (!open) return undefined
         var onDown = function (event) {
@@ -5750,16 +8108,22 @@ function ModelSeatBody(props) {
       var reasoning = (current && model) ? model.reasoning : undefined
       var effLabel
       var effMax = false
-      if (reasoning) {
-        var eff = current.reasoningEffort !== undefined ? current.reasoningEffort : reasoning.defaultEffort
-        if (eff === undefined) effLabel = 'Auto'
-        else {
-          effLabel = seatEffortLabel(eff, (reasoning.efforts.find(function (x) { return x.id === eff }) || {}).name || eff)
+      var stops = []
+      var value = 0
+      var committedIdx = 0
+      if (current && reasoning && reasoning.efforts && reasoning.efforts.length > 0) {
+        stops = seatEffortStops(reasoning)
+        var idx = -1
+        for (var si = 0; si < stops.length; si++) { if (stops[si].id === current.reasoningEffort) { idx = si; break } }
+        if (idx === -1 && reasoning.defaultEffort !== undefined) {
+          for (var sj = 0; sj < stops.length; sj++) { if (stops[sj].id === reasoning.defaultEffort) { idx = sj; break } }
         }
-        // The top stop gets the max tint, every other level the plain accent.
-        var ladder = seatEffortStops(reasoning)
-        for (var li = 0; li < ladder.length; li++) {
-          if (ladder[li].id === eff) effMax = ladder.length > 1 && li === ladder.length - 1
+        if (idx === -1) idx = 0
+        committedIdx = idx
+        value = opt && opt.provider === current.provider && opt.model === current.model && opt.value !== idx ? opt.value : idx
+        if (stops[committedIdx]) {
+          effLabel = stops[committedIdx].label
+          effMax = stops.length > 1 && committedIdx === stops.length - 1
         }
       }
       /**
@@ -5772,13 +8136,21 @@ function ModelSeatBody(props) {
        */
       function closeSeat() {
         var live = seatLive.current || {}
+        clearProvTimer()
+        clearUsageTimer()
         setOpen(false)
-        setMode('advanced')
+        setProvOpen(false)
+        setProvPinned(false)
+        setUsageOpen(false)
+        setModelSearch('')
+        setProviderFilter(null)
+        setTeamConfirm(false)
         if (!live.current || typeof live.commit !== 'function') return
         if (selectingRef.current) return
-        if (live.value === live.committed) return
         var stop = (live.stops || [])[live.value]
         if (!stop) return
+        var sameStop = live.value === live.committed && !(live.staged && live.current.reasoningEffort !== stop.id)
+        if (sameStop) return
         var selection = { provider: live.current.provider, model: live.current.model }
         if (stop.id !== undefined) selection.reasoningEffort = stop.id
         live.commit(selection)
@@ -5792,6 +8164,11 @@ function ModelSeatBody(props) {
         return Promise.resolve(props.select(selection)).then(function (result) {
           if (result !== false && !(result && result.ok === false)) {
             setOpt(null)
+            seatWriteLastModelPref(selection.provider, selection.model, selection.reasoningEffort, true)
+            if (seatCatalog.value) seatCatalog.value.default = selection
+            if (!state.defaultModel && typeof fetch === 'function') {
+              seatSaveDefaultModel(selection).catch(function () {})
+            }
             return
           }
           setFailure({ text: seatFailureText(result), selection: selection })
@@ -5804,92 +8181,386 @@ function ModelSeatBody(props) {
           setOpt(null)
         })
       }
-      var stops = []
-      var value = 0
-      var committedIdx = 0
-      if (current && reasoning && reasoning.efforts.length > 0) {
-        stops = seatEffortStops(reasoning)
-        var idx = -1
-        for (var si = 0; si < stops.length; si++) { if (stops[si].id === current.reasoningEffort) { idx = si; break } }
-        if (idx === -1) for (var sj = 0; sj < stops.length; sj++) { if (stops[sj].id === undefined) { idx = sj; break } }
-        if (idx === -1) idx = 0
-        committedIdx = idx
-        value = opt && opt.provider === current.provider && opt.model === current.model && opt.value !== idx ? opt.value : idx
-      }
-      // A brand-new session has no projected model yet, so there is no effort
-      // ladder to drag. Keeping the menu on "advanced" then shows an empty rail
-      // and hides the model list — the selector looks broken exactly while the
-      // user picks the session's first model. Mirror the official seat: with no
-      // current model (or no effort levels) the menu opens on the model list.
       var effortPane = stops.length > 0
-      var pane = mode === 'models' || !effortPane ? 'models' : 'advanced'
+      // Default to the current model's provider so only same-provider models appear
+      // when opening, while the top bar lets the user switch providers in one click.
+      var activeGroup = null
+      if (providerFilter) {
+        activeGroup = groups.find(function (g) { return g.id === providerFilter }) || null
+      }
+      if (!activeGroup && current && current.provider) {
+        activeGroup = groups.find(function (g) { return g.id === current.provider }) || null
+      }
+      if (!activeGroup && groups.length > 0) activeGroup = groups[0]
+      var activeProviderId = activeGroup ? activeGroup.id : ''
+      var visibleGroups = activeGroup ? [activeGroup] : groups
       // Fresh context for closeSeat(): it runs from a document listener that was
       // registered on the render that opened the popover, so it cannot read this
       // render's closures directly.
-      seatLive.current = { current: current, stops: stops, value: value, committed: committedIdx, commit: commitSelection }
+      var staged = !!(opt && current && opt.provider === current.provider && opt.model === current.model)
+      seatLive.current = { current: current, stops: stops, value: value, committed: committedIdx, staged: staged, commit: commitSelection }
       function commitStop(i) {
         // Staging only: the popover stays open (see closeSeat) so the model and
         // level readout under it does not flip on every slider move.
         if (!current || !stops[i]) { setOpt(null); return }
         setOpt({ provider: current.provider, model: current.model, value: i })
       }
-      function pickModel(group, entry) {
+      /**
+       * Write the session's Agent Teams selection.
+       *
+       * `next` is the value to save. The host returns `{ ok, error }`; an error
+       * string is surfaced in the same alert row as a failed model switch so
+       * the click never looks dead.
+       */
+      function toggleTeam(next, needsConfirm) {
+        if (!props.team || typeof props.team.setEnabled !== 'function') {
+          setTeamFailure(t('当前宿主不支持智能体团队协作'))
+          return
+        }
+        if (!next && needsConfirm) {
+          setTeamConfirm(true)
+          return
+        }
+        setTeamConfirm(false)
+        setTeamFailure(null)
+        setTeamPending(true)
+        Promise.resolve().then(function () {
+          return props.team.setEnabled(props.sessionId, next)
+        }).then(function (failure) {
+          if (failure) setTeamFailure(t('切换智能体团队协作失败：{message}', { message: failure }))
+        }, function (error) {
+          setTeamFailure(t('切换智能体团队协作失败：{message}', { message: (error && error.message) || String(error) }))
+        }).finally(function () {
+          setTeamPending(false)
+        })
+      }
+      function pickModel(group, entry, preferredEffort) {
         setOpt(null)
+        setProviderFilter(group.id)
         var selection = { provider: group.id, model: entry.id }
-        if (entry.reasoning && entry.reasoning.defaultEffort !== undefined) selection.reasoningEffort = entry.reasoning.defaultEffort
+        if (preferredEffort !== undefined && String(preferredEffort).toLowerCase() !== 'auto') selection.reasoningEffort = preferredEffort
+        else if (entry.reasoning && entry.reasoning.defaultEffort !== undefined && String(entry.reasoning.defaultEffort).toLowerCase() !== 'auto') selection.reasoningEffort = entry.reasoning.defaultEffort
         commitSelection(selection)
-        setMode('advanced')
       }
       var body
-      if (pane === 'models') {
-        body = React.createElement(React.Fragment, null,
-          effortPane ? React.createElement('button', { type: 'button', className: 'rs2-back', onClick: function () { setMode('advanced') } }, t('‹ 模型')) : null,
-          React.createElement('div', { className: 'rs2-list', ref: listRef },
-            groups.length === 0 ? React.createElement('div', { className: 'rs2-grouptitle' }, state.status === 'error' ? t('模型目录加载失败') : t('加载中…')) : null,
+      // Shared by both panes. The official team switch lives in the model menu
+      // this seat replaces, so the entry must also be reachable from the model
+      // list: models without an effort ladder never open the slider pane.
+      var teamBadge = typeof props.useProjection === 'function' && props.team && typeof props.team.setEnabled === 'function'
+        ? React.createElement(SeatTeamBadge, {
+          sessionId: props.sessionId,
+          useProjection: props.useProjection,
+          useSession: props.useSession,
+          useSessions: props.useSessions,
+          locked: props.locked,
+          pending: teamPending,
+          onToggle: toggleTeam,
+        })
+        : null
+      // A disable after the session used a model can break prompt-cache reuse;
+      // ask before writing the change, like the official switch.
+      var teamConfirmRow = teamConfirm ? React.createElement('div', { className: 'rs2-teamconfirm', role: 'group', 'aria-label': t('停用智能体团队协作') },
+        React.createElement('span', { className: 'rs2-teamconfirm-text' }, t('停用后可能影响缓存复用并增加后续 Token 开销')),
+        React.createElement('div', { className: 'rs2-teamconfirm-actions' },
+          React.createElement('button', { type: 'button', className: 'rs2-teamconfirm-btn', onClick: function () { setTeamConfirm(false) } }, t('取消')),
+          React.createElement('button', { type: 'button', className: 'rs2-teamconfirm-btn rs2-teamconfirm-ok', onClick: function () { toggleTeam(false, false) } }, t('停用')))) : null
+      var viewToggleBtn = React.createElement('button', {
+        type: 'button',
+        className: 'rs2-view-toggle',
+        'aria-label': t('切换晶格视图'),
+        'aria-pressed': listView === 'grid',
+        'data-dshus-tip': t(listView === 'grid' ? '切换为列表视图' : '切换为晶格视图'),
+        onClick: toggleListView,
+      }, React.createElement('svg', { viewBox: '0 0 16 16', width: 13, height: 13, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': 'true' },
+        listView === 'grid'
+          ? React.createElement('path', { d: 'M3 4.5h10M3 8h10M3 11.5h10', strokeLinecap: 'round' })
+          : React.createElement(React.Fragment, null,
+            React.createElement('rect', { x: 2.5, y: 2.5, width: 4.5, height: 4.5, rx: 1.2 }),
+            React.createElement('rect', { x: 9, y: 2.5, width: 4.5, height: 4.5, rx: 1.2 }),
+            React.createElement('rect', { x: 2.5, y: 9, width: 4.5, height: 4.5, rx: 1.2 }),
+            React.createElement('rect', { x: 9, y: 9, width: 4.5, height: 4.5, rx: 1.2 }))))
+      var levelRatio = stops.length > 1 ? Math.max(0, Math.min(1, value / (stops.length - 1))) : 1
+      var levelMax = stops.length > 1 && value === stops.length - 1
+      var levelTier = levelMax ? 'max' : levelRatio >= 0.6 ? 'high' : levelRatio > 0 ? 'mid' : 'low'
+      var levelPct = Math.round(levelRatio * 100) + '%'
+      function entryEffortHint(entry, isSelected) {
+        if (!entry || !entry.reasoning || !entry.reasoning.efforts || !entry.reasoning.efforts.length) return null
+        if (isSelected) {
+          var curStop = stops[value] || {}
+          var curLabel = curStop.label || effLabel
+          if (!curLabel) return null
+          var curTier = (levelMax || /^(?:high|xhigh|max|extra)/i.test(String(curStop.id || curLabel))) ? 'max' : 'mid'
+          return { label: curLabel, max: curTier === 'max', tier: curTier, muted: false }
+        }
+        var defId = entry.reasoning.defaultEffort
+        if (defId === undefined || String(defId).toLowerCase() === 'auto') return null
+        var matched = entry.reasoning.efforts.find(function (x) { return x.id === defId })
+        var defLabel = seatEffortLabel(defId, (matched && matched.name) || defId)
+        if (!defLabel) return null
+        var defTier = /^(?:high|xhigh|max|extra)/i.test(String(defId)) ? 'max' : 'mid'
+        return { label: defLabel, max: defTier === 'max', tier: defTier, muted: true }
+      }
+      var queryText = modelSearch.trim().toLowerCase()
+      function matchesModelQuery(entry) {
+        if (!queryText) return true
+        var nm = String((entry && entry.name) || '').toLowerCase()
+        var eid = String((entry && entry.id) || '').toLowerCase()
+        return nm.indexOf(queryText) !== -1 || eid.indexOf(queryText) !== -1
+      }
+      function renderModelEntry(group, entry, showProviderSuffix) {
+        var isSelected = !!current && current.provider === group.id && current.model === entry.id
+        var hint = entryEffortHint(entry, isSelected)
+        var entryMeta = modelMeta && group ? modelMeta[group.id + ':' + entry.id] : null
+        var vision = entrySupportsVision(entry, entryMeta)
+        var ctxWindow = entryContextWindow(group, entry, modelMeta)
+        var ctxText = ctxWindow ? formatContextWindow(ctxWindow) : ''
+        var ctxPill = ctxText
+          ? React.createElement('span', { className: 'rs2-ctx-pill', 'data-dshus-tip': t('上下文长度：{tokens}', { tokens: fmtExact(ctxWindow) }) }, ctxText)
+          : null
+        var label = entry.name || entry.id
+        if (listView === 'grid') {
+          var meta = modelElementMeta(label)
+          return React.createElement('button', {
+            key: group.id + ':' + entry.id,
+            type: 'button',
+            className: 'rs2-tile',
+            style: { '--rs2-tile-tone': meta.tone },
+            'data-selected': isSelected ? '1' : '0',
+            'data-dshus-tip': showProviderSuffix ? (group.name || group.id) + ' · ' + label : label,
+            onClick: function () { pickModel(group, entry) },
+          },
+            React.createElement('span', { className: 'rs2-tile-head' },
+              React.createElement(ModelBrandIcon, { name: label, provider: group.id, size: 16 }),
+              React.createElement('span', { className: 'rs2-tile-badges' },
+                vision ? React.createElement('span', { className: 'rs2-cap-pill', 'data-dshus-tip': t('支持视觉输入') }, t('视觉')) : null,
+                ctxPill,
+                hint ? React.createElement('span', { className: 'rs2-tile-tag' }, hint.label) : null)),
+            React.createElement('span', { className: 'rs2-tile-name' }, label))
+        }
+        return React.createElement('button', {
+          key: group.id + ':' + entry.id,
+          type: 'button',
+          className: 'rs2-option',
+          'data-selected': isSelected ? '1' : '0',
+          onClick: function () { pickModel(group, entry) },
+        },
+          React.createElement(ModelBrandIcon, { name: label, provider: group.id, size: 15 }),
+          React.createElement('span', { className: 'rs2-optname' }, label),
+          (vision || ctxPill || hint) ? React.createElement('span', { className: 'rs2-opt-meta' },
+            vision ? React.createElement('span', { className: 'rs2-cap-pill', 'data-dshus-tip': t('支持视觉输入') }, t('视觉')) : null,
+            ctxPill,
+            hint ? React.createElement('span', { className: 'rs2-opt-effort' + (hint.max ? ' rs2-effort-max' : '') + (hint.muted ? ' rs2-opt-effort-muted' : '') }, hint.label) : null) : null,
+          isSelected ? React.createElement('span', { className: 'rs2-check' }, React.createElement(SeatCheckIcon, null)) : null)
+      }
+      var activeMatches = activeGroup ? (activeGroup.models || []).filter(matchesModelQuery) : []
+      var crossProviderMatches = []
+      if (queryText && activeMatches.length === 0) {
+        groups.forEach(function (group) {
+          if (activeGroup && group.id === activeGroup.id) return
+          var hits = (group.models || []).filter(matchesModelQuery)
+          if (hits.length > 0) crossProviderMatches.push({ group: group, models: hits })
+        })
+      }
+      var providerFlyoutEl = provOpen && groups.length > 0
+        ? React.createElement('div', {
+          className: 'rs2-prov-flyout',
+          'data-side': provLayout.side,
+          style: { width: provLayout.width + 'px', maxHeight: provLayout.maxHeight + 'px', top: (provLayout.top || 0) + 'px' },
+          onMouseEnter: function () { clearProvTimer() },
+          onMouseLeave: scheduleCloseProvFlyout,
+        },
+          React.createElement('div', { className: 'rs2-prov-flyout-list', ref: provListRef, role: 'listbox', 'aria-label': t('全部供应商') },
             groups.map(function (group) {
-              return React.createElement('div', { key: group.id },
-                React.createElement('div', { className: 'rs2-grouptitle' }, group.name || group.id),
-                group.models.map(function (entry) {
-                  var isSelected = !!current && current.provider === group.id && current.model === entry.id
-                  return React.createElement('button', {
-                    key: entry.id,
-                    type: 'button',
-                    className: 'rs2-option',
-                    'data-selected': isSelected ? '1' : '0',
-                    onClick: function () { pickModel(group, entry) },
-                  },
-                    React.createElement('span', { className: 'rs2-optname' }, entry.name || entry.id),
-                    React.createElement('span', { style: { flex: 1 } }),
-                    isSelected ? React.createElement('span', { className: 'rs2-check' }, React.createElement(SeatCheckIcon, null)) : null)
-                })
-              )
-            })
-          )
-        )
-      } else {
-        var levelMax = stops.length > 1 && value === stops.length - 1
-        body = React.createElement(React.Fragment, null,
-          // One button for the whole header: the level headline and the model
-          // breadcrumb both open the model list.
-          React.createElement('button', { type: 'button', className: 'rs2-modeljump', onClick: function () { setMode('models') } },
-            React.createElement('span', { className: 'rs2-curlevel' + (levelMax ? ' rs2-curlevel-max' : '') }, (stops[value] || {}).label || effLabel),
-            React.createElement('span', { className: 'rs2-modeljump-row' },
-              React.createElement('span', { className: 'rs2-modeljump-name' }, current ? displayName : t('选择模型')),
-              React.createElement('span', { className: 'rs2-modeljump-chev', 'aria-hidden': true }, React.createElement(SeatCaretIcon, null)))),
+              var isActive = group.id === activeProviderId
+              var count = Array.isArray(group.models) ? group.models.length : 0
+              var marks = providerModelMarks(group, 24)
+              var shownMarks = marks.slice(0, 5)
+              var marksClipped = marks.length > shownMarks.length
+              return React.createElement('button', {
+                key: group.id,
+                type: 'button',
+                role: 'option',
+                className: 'rs2-prov-item',
+                'data-provider': group.id,
+                'data-active': isActive ? '1' : '0',
+                'aria-selected': isActive,
+                'aria-pressed': isActive,
+                onClick: function () {
+                  setProviderFilter(group.id)
+                  setModelSearch('')
+                  setProvOpen(false)
+                  setProvPinned(false)
+                  if (current && current.provider === group.id) return
+                  var models = Array.isArray(group.models) ? group.models : []
+                  if (models.length === 0) return
+                  var pref = seatReadLastModelPref()
+                  var savedForProvider = pref.byProvider && pref.byProvider[group.id]
+                  var chosen = (savedForProvider && models.find(function (m) { return m.id === savedForProvider.model })) || models[0]
+                  var chosenEffort
+                  if (savedForProvider && savedForProvider.model === chosen.id && savedForProvider.reasoningEffort !== undefined && chosen.reasoning && Array.isArray(chosen.reasoning.efforts)) {
+                    if (chosen.reasoning.efforts.some(function (x) { return x.id === savedForProvider.reasoningEffort })) {
+                      chosenEffort = savedForProvider.reasoningEffort
+                    }
+                  }
+                  pickModel(group, chosen, chosenEffort)
+                },
+              },
+                React.createElement(ProviderBrandIcon, { id: group.id, name: group.name, size: 15 }),
+                React.createElement('span', { className: 'rs2-prov-item-name' }, group.name || group.id),
+                React.createElement('span', { className: 'rs2-prov-item-spacer' }),
+                shownMarks.length > 0 ? React.createElement('span', {
+                  className: 'rs2-prov-marks' + (marksClipped ? ' rs2-prov-marks-clipped' : ''),
+                  'data-dshus-tip': t('{count} 个模型', { count: count }),
+                  'aria-hidden': true,
+                }, shownMarks.map(function (mark) {
+                  return React.createElement(ModelBrandIcon, { key: mark.key, name: mark.name, provider: group.id, size: 14 })
+                })) : null,
+                React.createElement('span', { className: 'rs2-prov-count' }, count),
+                isActive ? React.createElement('span', { className: 'rs2-check' }, React.createElement(SeatCheckIcon, null)) : null)
+            })),
+          React.createElement('div', { className: 'rs2-prov-footer' },
+            React.createElement('button', {
+              type: 'button',
+              className: 'rs2-prov-footer-btn',
+              onClick: function () { closeSeat(); openUsageSettings('quota') },
+            },
+              React.createElement('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.45, strokeLinecap: 'round', 'aria-hidden': true },
+                React.createElement('path', { d: 'M2.5 4.5h11M2.5 8h11M2.5 11.5h11' }),
+                React.createElement('circle', { cx: 5.5, cy: 4.5, r: 1.4, fill: 'currentColor', stroke: 'none' }),
+                React.createElement('circle', { cx: 10.5, cy: 8, r: 1.4, fill: 'currentColor', stroke: 'none' }),
+                React.createElement('circle', { cx: 6.8, cy: 11.5, r: 1.4, fill: 'currentColor', stroke: 'none' })),
+              React.createElement('span', null, t('配额与设置')),
+              React.createElement('span', { className: 'rs2-usage-link-chev', 'aria-hidden': true }, '›'))))
+        : null
+      var activeCount = activeGroup && Array.isArray(activeGroup.models) ? activeGroup.models.length : 0
+      body = React.createElement(React.Fragment, null,
+        activeGroup ? React.createElement('div', { className: 'rs2-prov-header' },
+          React.createElement('button', {
+            type: 'button',
+            className: 'rs2-prov-trigger',
+            'aria-expanded': provOpen,
+            'aria-haspopup': 'listbox',
+            'aria-label': t('切换供应商'),
+            onMouseEnter: function () { openProvFlyout(false) },
+            onMouseLeave: scheduleCloseProvFlyout,
+            onClick: function (event) {
+              event.stopPropagation()
+              clearProvTimer()
+              if (provOpen && provPinned) {
+                setProvOpen(false)
+                setProvPinned(false)
+              } else {
+                openProvFlyout(true)
+              }
+            },
+          },
+            React.createElement(ProviderBrandIcon, { id: activeGroup.id, name: activeGroup.name, size: 16 }),
+            React.createElement('span', { className: 'rs2-prov-cur-name' }, activeGroup.name || activeGroup.id),
+            React.createElement('span', { className: 'rs2-prov-count', 'data-dshus-tip': t('{count} 个模型', { count: activeCount }) }, activeCount),
+            React.createElement('span', { className: 'rs2-prov-chev', 'aria-hidden': true }, React.createElement(SeatCaretIcon, null))),
+        ) : null,
+        providerFlyoutEl,
+        React.createElement('div', { className: 'rs2-listhead rs2-model-subheader' },
+          React.createElement('span', { className: 'rs2-model-kicker' }, t('模型')),
+          React.createElement('div', { className: 'rs2-search-wrap' },
+            React.createElement('svg', { viewBox: '0 0 16 16', width: 12.5, height: 12.5, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', 'aria-hidden': true },
+              React.createElement('circle', { cx: 7, cy: 7, r: 4.5 }),
+              React.createElement('path', { d: 'M10.5 10.5L14 14' })),
+            React.createElement('input', {
+              type: 'text',
+              className: 'rs2-search-input',
+              value: modelSearch,
+              placeholder: t('搜索模型…'),
+              'aria-label': t('搜索模型'),
+              onChange: function (event) { setModelSearch(event.target.value) },
+            }),
+            modelSearch ? React.createElement('button', {
+              type: 'button',
+              className: 'rs2-search-clear',
+              'aria-label': t('清空搜索'),
+              onClick: function () { setModelSearch('') },
+            }, '×') : null),
+          viewToggleBtn,
+        ),
+        React.createElement('div', { className: 'rs2-list', ref: listRef },
+          visibleGroups.length === 0 ? React.createElement('div', { className: 'rs2-grouptitle' }, state.status === 'error' ? t('模型目录加载失败') : t('加载中…')) : null,
+          activeGroup && activeMatches.length > 0
+            ? (listView === 'grid'
+              ? React.createElement('div', { className: 'rs2-grid' }, activeMatches.map(function (entry) { return renderModelEntry(activeGroup, entry, false) }))
+              : React.createElement('div', { key: activeGroup.id }, activeMatches.map(function (entry) { return renderModelEntry(activeGroup, entry, false) })))
+            : null,
+          activeGroup && queryText && activeMatches.length === 0 && crossProviderMatches.length > 0
+            ? React.createElement(React.Fragment, null,
+              React.createElement('div', { className: 'rs2-search-cross' }, t('跨供应商匹配')),
+              crossProviderMatches.map(function (bucket) {
+                return React.createElement('div', { key: bucket.group.id },
+                  React.createElement('div', { className: 'rs2-grouptitle' }, bucket.group.name || bucket.group.id),
+                  listView === 'grid'
+                    ? React.createElement('div', { className: 'rs2-grid' }, bucket.models.map(function (entry) { return renderModelEntry(bucket.group, entry, true) }))
+                    : bucket.models.map(function (entry) { return renderModelEntry(bucket.group, entry, true) }))
+              }))
+            : null,
+          activeGroup && queryText && activeMatches.length === 0 && crossProviderMatches.length === 0
+            ? React.createElement('div', { className: 'rs2-search-empty' }, t('未找到匹配模型'))
+            : null,
+        ),
+        effortPane ? React.createElement('div', { className: 'rs2-effort-card', 'data-max': levelMax ? '1' : '0', 'data-tier': levelTier, style: { '--rs2-pct': levelPct } },
+          React.createElement('div', { className: 'rs2-effort-head' },
+            React.createElement('div', { className: 'rs2-effort-left' },
+              React.createElement('span', { className: 'rs2-effort-title' }, t('推理等级')),
+              teamBadge ? React.createElement('span', { className: 'rs2-effort-val rs2-curlevel' + (levelMax ? ' rs2-curlevel-max' : '') }, (stops[value] || {}).label || effLabel) : null),
+            teamBadge
+              ? React.createElement('div', { className: 'rs2-effort-right' }, teamBadge)
+              : React.createElement('span', { className: 'rs2-effort-val rs2-curlevel' + (levelMax ? ' rs2-curlevel-max' : '') }, (stops[value] || {}).label || effLabel),
+          ),
+          teamConfirmRow,
           React.createElement('div', { className: 'rs2-sliderbox' },
             React.createElement(SeatSlider, {
               count: stops.length,
               value: value,
               onPreview: function (i) { if (current) setOpt({ provider: current.provider, model: current.model, value: i }) },
               onCommit: function (i) { commitStop(i) },
-            })))
-      }
-      // While the effort pane is open the readout asks for the choice instead of
-      // showing a value that is still being staged; it shows model + level again
-      // once the popover is dismissed and the level has been written.
-      var askingLevel = open && pane === 'advanced'
+            }),
+          ),
+        ) : (teamBadge ? React.createElement('div', { className: 'rs2-effort-card rs2-effort-team-only' },
+          React.createElement('div', { className: 'rs2-effort-head' },
+            React.createElement('span', { className: 'rs2-effort-title' }, t('团队协作')),
+            React.createElement('div', { className: 'rs2-effort-right' }, teamBadge)),
+          teamConfirmRow) : null),
+        React.createElement('button', {
+          type: 'button',
+          className: 'rs2-usage-link',
+          'aria-expanded': usageOpen,
+          onMouseEnter: openUsagePreview,
+          onMouseLeave: scheduleCloseUsagePreview,
+          onClick: function () { closeSeat(); setDashboardOpen(true) },
+        },
+          React.createElement('svg', { viewBox: '0 0 18 18', width: 15, height: 15, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+            React.createElement('path', { d: 'M3.2 13.3A6.8 6.8 0 1 1 14.8 13.3' }),
+            React.createElement('path', { d: 'M9 10.6L12.1 7.2' }),
+            React.createElement('circle', { cx: 9, cy: 10.8, r: 1.15, fill: 'currentColor', stroke: 'none' })),
+          React.createElement('span', null, t('查看用量明细')),
+          React.createElement('span', { className: 'rs2-usage-link-chev', 'aria-hidden': true }, '›')),
+        usageOpen ? React.createElement('div', {
+          className: 'rs2-usage-flyout',
+          'data-side': usageLayout.side,
+          'data-narrow': usageLayout.width < 360 ? '1' : '0',
+          style: { width: usageLayout.width + 'px', maxHeight: usageLayout.maxHeight + 'px' },
+          onMouseEnter: function () { clearUsageTimer() },
+          onMouseLeave: scheduleCloseUsagePreview,
+        }, React.createElement(SeatUsageThumbnail, {
+          data: usageData,
+          metric: usageMetric,
+          narrow: usageLayout.width < 360,
+          onSelectMetric: setUsageMetric,
+          onOpenFull: function () { closeSeat(); setDashboardOpen(true) },
+        })) : null,
+      )
+      // While the popover is open with an effort ladder, keep the trigger quiet
+      // so the readout does not jump mid-slide; once dismissed, restore model + level.
+      var askingLevel = open && effortPane
       var triggerText = askingLevel ? t('选择推理强度') : (current ? displayName : t('选择模型'))
-      var triggerEffort = !askingLevel && reasoning
+      var triggerEffort = !askingLevel && reasoning && effLabel
         ? React.createElement('span', { className: 'rs2-trigger-effort' + (effMax ? ' rs2-effort-max' : '') }, effLabel)
         : null
       return React.createElement('div', { className: 'rs2-root', ref: rootRef },
@@ -5898,12 +8569,26 @@ function ModelSeatBody(props) {
           className: 'rs2-trigger',
           'aria-expanded': open,
           disabled: props.locked === true,
+          onMouseEnter: function () {
+            if (!open) fetchSeatModelMetadata(false).then(function (models) {
+              if (mountedRef.current && models && typeof models === 'object') setModelMeta(models)
+            })
+          },
           onClick: function () {
             setFailure(null)
+            setTeamFailure(null)
+            setTeamConfirm(false)
             if (open) { closeSeat(); return }
             setOpt(null)
+            setModelSearch('')
+            setProvOpen(false)
+            setProvPinned(false)
+            setUsageOpen(false)
+            setProviderFilter(null)
             if (props.available) props.load()
-            setMode(effortPane ? 'advanced' : 'models')
+            fetchSeatModelMetadata(false).then(function (models) {
+              if (mountedRef.current && models && typeof models === 'object') setModelMeta(models)
+            })
             setOpen(true)
           },
         },
@@ -5911,12 +8596,18 @@ function ModelSeatBody(props) {
           // row toggles the two display variables defined above, so this icon
           // appears only when the composer cannot fit the text.
           React.createElement('span', { className: 'rs2-trigger-icon', 'aria-hidden': true }, React.createElement(SeatDataIcon, null)),
+          current && !askingLevel ? React.createElement(ModelBrandIcon, { name: displayName || current.model, provider: current.provider, size: 15, className: 'rs2-trigger-brand' }) : null,
           React.createElement('span', { className: 'rs2-trigger-name' }, triggerText),
           // The level rides right behind the model name: no reserved width, so
           // there is no dead space between the two texts.
           triggerEffort,
+          // Collapsed state mirrors the team setting without displacing the
+          // chevron: the collapse key stays the rightmost element.
+          !open && typeof props.useProjection === 'function'
+            ? React.createElement(SeatTeamMark, { useProjection: props.useProjection })
+            : null,
           React.createElement(SeatChevron, { open: open })),
-        open && React.createElement('div', { className: 'rs2-menu' + (pane === 'advanced' ? ' rs2-menu-adv' : '') },
+        open && React.createElement('div', { className: 'rs2-menu' + (listView === 'grid' ? ' rs2-menu-unified rs2-menu-grid' : ' rs2-menu-unified') },
           failure ? React.createElement('div', { className: 'rs2-error', role: 'alert' },
             React.createElement('span', { className: 'rs2-error-text' }, failure.text),
             React.createElement('button', {
@@ -5931,6 +8622,8 @@ function ModelSeatBody(props) {
                 else if (props.available) props.load()
               },
             }, t('重试'))) : null,
+          teamFailure ? React.createElement('div', { className: 'rs2-error', role: 'alert' },
+            React.createElement('span', { className: 'rs2-error-text' }, teamFailure)) : null,
           state.defaultModel === true ? React.createElement('div', { className: 'rs2-hint' }, t('新会话默认模型，创建后生效')) : null,
           body))
     }
@@ -6101,9 +8794,23 @@ function seatCatalogStale() {
 // decision that used to fail silently is reported to the control route and
 // appended to ~/.dsh/usage-stats-seat-diag.log.
 var seatDiagSent = 0
+// Diagnostics are opt-in so a normal install never writes the host log:
+// set localStorage.dshus-seat-diag="1" or append ?dshus-seat-diag=1 to the
+// page URL before reloading.
+var seatDiagEnabled = (function () {
+  try {
+    if (typeof window === 'undefined') return false
+    var search = window.location && typeof window.location.search === 'string' ? window.location.search : ''
+    if (/(?:^|[?&])dshus-seat-diag=1(?:&|$)/.test(search)) return true
+    var storage = window.localStorage
+    return !!storage && typeof storage.getItem === 'function' && storage.getItem('dshus-seat-diag') === '1'
+  } catch (error) {
+    return false
+  }
+})()
 
 function seatDiag(event, data) {
-  if (seatDiagSent >= 120) return
+  if (!seatDiagEnabled || seatDiagSent >= 120) return
   seatDiagSent++
   try {
     var body = { event: event }
@@ -6168,8 +8875,9 @@ function createSeatStore(models, sessionId, retry, hooks) {
         var value = seatCatalog.value
         var groups = (value && value.groups) || []
         var failures = (value && value.failures) || []
+        var remembered = seatDefaultChoices[sessionId] ? null : seatResolveSelectionInGroups(groups, seatReadLastModelPref().global)
         cache = {
-          current: seatDefaultChoices[sessionId] || (value && value.default) || null,
+          current: seatDefaultChoices[sessionId] || remembered || (value && value.default) || null,
           routable: null,
           groups: groups,
           failures: failures,
@@ -6193,7 +8901,10 @@ function createSeatStore(models, sessionId, retry, hooks) {
           if (response && response.persisted === false) {
             return { ok: false, error: { code: 'model/not-persisted', message: t('默认模型未能写入配置') } }
           }
-          seatDefaultChoices[sessionId] = (response && response.selection) || selection
+          var savedSel = (response && response.selection) || selection
+          seatDefaultChoices[sessionId] = savedSel
+          if (seatCatalog.value) seatCatalog.value.default = savedSel
+          seatWriteLastModelPref(savedSel.provider, savedSel.model, savedSel.reasoningEffort, true)
           emit()
           return { ok: true }
         }, function (error) {
@@ -6384,6 +9095,24 @@ function mountModelSeat(ctx, handle) {
       var models = ctx.get('modelDirectories')
       var sessions = ctx.get('sessions')
       var remote = ctx.remote !== undefined ? ctx.remote : ctx.get('remote')
+      // Agent Teams is optional: its namespace only exists when the host mounts
+      // the Team bundle. `ctx.get` resolves it without making it a hard
+      // dependency (ctx.remote is guarded and throws for un-injected child
+      // services), so hosts without Teams still mount normally and a click
+      // reports the missing capability instead of doing nothing.
+      var team = {
+        setEnabled: function (sessionId, enabled) {
+          var teams = null
+          try { teams = ctx.get('remote.agentTeams') } catch (error) { teams = null }
+          if (!teams || typeof teams.setEnabled !== 'function') return Promise.resolve(t('当前宿主不支持智能体团队协作'))
+          return Promise.resolve(teams.setEnabled(sessionId, enabled)).then(function (response) {
+            if (response && response.ok === false) {
+              return response.error && response.error.message ? response.error.message : t('未知错误')
+            }
+            return null
+          })
+        },
+      }
       // The effort-preview clear cancels its 2s timer when the component
       // unmounts, so every timer created inside the seat is owned by it.
       var timers = new Set()
@@ -6470,7 +9199,7 @@ function mountModelSeat(ctx, handle) {
               }
             },
           }, function (slotProps) {
-            return React.createElement(ModelSeat, Object.assign({}, slotProps, { scheduleClear: scheduleClear }))
+            return React.createElement(ModelSeat, Object.assign({}, slotProps, { scheduleClear: scheduleClear, team: team }))
           })
         } catch (error) {
           seatDiag('seat/register-threw', { message: (error && error.message) || String(error) })
@@ -6488,8 +9217,6 @@ function mountModelSeat(ctx, handle) {
     }
 
 var seatRegistration = null
-
-var reasoningVisibility = null
 
 var modelSeatSync = null
 
@@ -6514,8 +9241,2318 @@ function syncModelSeatFromControls(control) {
       }
     }
 
+/* ------------------------------------------------------------------ */
+/* Blank New-Session Home Overview Card (Image 5 layout)               */
+/* ------------------------------------------------------------------ */
+
+var HOME_CARD_ENABLED_KEY = 'dshus.showHomeCard.v1'
+var HOME_CARD_COLLAPSED_KEY = 'dshus.homeCardCollapsed.v1'
+var HERO_WHALE_ENABLED_KEY = 'dshus.showHeroWhale.v1'
+
+var homeHeroState = {
+      mounted: false,
+      enabled: (function () {
+        try {
+          var s = typeof window !== 'undefined' && window.localStorage ? window.localStorage : null
+          return !s || s.getItem(HOME_CARD_ENABLED_KEY) !== '0'
+        } catch (e) { return true }
+      })(),
+      whaleEnabled: (function () {
+        try {
+          var s = typeof window !== 'undefined' && window.localStorage ? window.localStorage : null
+          return !s || s.getItem(HERO_WHALE_ENABLED_KEY) !== '0'
+        } catch (e) { return true }
+      })(),
+      collapsed: (function () {
+        try {
+          var s = typeof window !== 'undefined' && window.localStorage ? window.localStorage : null
+          return !!s && s.getItem(HOME_CARD_COLLAPSED_KEY) === '1'
+        } catch (e) { return false }
+      })(),
+      box: null,
+    }
+var homeHeroListeners = new Set()
+var homeHeroInstanceSeq = 0
+var homeHeroActiveOwner = ''
+
+function homeHeroNotify() {
+      homeHeroState = Object.assign({}, homeHeroState)
+      homeHeroListeners.forEach(function (fn) { try { fn(homeHeroState) } catch (e) { /* ignore */ } })
+    }
+
+function homeHeroSyncEnabled(enabled) {
+      var next = enabled !== false
+      try {
+        var s = typeof window !== 'undefined' && window.localStorage ? window.localStorage : null
+        if (s && typeof s.setItem === 'function') s.setItem(HOME_CARD_ENABLED_KEY, next ? '1' : '0')
+      } catch (e) { /* ignore */ }
+      if (homeHeroState.enabled !== next) {
+        homeHeroState.enabled = next
+        homeHeroNotify()
+      }
+    }
+
+function heroWhaleSyncEnabled(enabled) {
+      var next = enabled !== false
+      try {
+        var s = typeof window !== 'undefined' && window.localStorage ? window.localStorage : null
+        if (s && typeof s.setItem === 'function') s.setItem(HERO_WHALE_ENABLED_KEY, next ? '1' : '0')
+      } catch (e) { /* ignore */ }
+      if (homeHeroState.whaleEnabled !== next) {
+        homeHeroState.whaleEnabled = next
+        homeHeroNotify()
+      }
+    }
+
+function homeHeroSetCollapsed(collapsed) {
+      var next = collapsed === true
+      try {
+        var s = typeof window !== 'undefined' && window.localStorage ? window.localStorage : null
+        if (s && typeof s.setItem === 'function') s.setItem(HOME_CARD_COLLAPSED_KEY, next ? '1' : '0')
+      } catch (e) { /* ignore */ }
+      if (homeHeroState.collapsed !== next) {
+        homeHeroState.collapsed = next
+        homeHeroNotify()
+      }
+    }
+
+function useHomeHeroState() {
+      var state = React.useState(homeHeroState)
+      var current = state[0], setCurrent = state[1]
+      React.useEffect(function () {
+        var onChange = function (next) { setCurrent(next) }
+        homeHeroListeners.add(onChange)
+        if (current !== homeHeroState) setCurrent(homeHeroState)
+        return function () { homeHeroListeners.delete(onChange) }
+      }, [])
+      return current
+    }
+
+function heroFixedOrigin(el) {
+      var origin = { x: 0, y: 0 }
+      if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return origin
+      var docBody = typeof document !== 'undefined' ? document.body : null
+      var docEl = typeof document !== 'undefined' ? document.documentElement : null
+      for (var p = el.parentElement; p && p !== docBody && p !== docEl; p = p.parentElement) {
+        try {
+          var cs = window.getComputedStyle(p)
+          if (!cs) continue
+          var createsCB = (cs.transform && cs.transform !== 'none')
+            || (cs.perspective && cs.perspective !== 'none')
+            || (cs.filter && cs.filter !== 'none')
+            || (cs.backdropFilter && cs.backdropFilter !== 'none')
+            || (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== 'none')
+            || /(?:paint|layout|strict|content)/.test(cs.contain || '')
+          if (createsCB && typeof p.getBoundingClientRect === 'function') {
+            var r = p.getBoundingClientRect()
+            if (r) return { x: Math.round(r.left), y: Math.round(r.top) }
+          }
+        } catch (e) { /* ignore */ }
+      }
+      return origin
+    }
+
+function findHeroLayoutNodes(markEl) {
+      if (!markEl || typeof document === 'undefined') return null
+      var cur = markEl.parentElement
+      var headlineBlock = null
+      var heroContainer = null
+      for (var depth = 0; depth < 16 && cur && cur !== document.body && cur !== document.documentElement; depth++) {
+        var hasInput = typeof cur.querySelector === 'function' && !!cur.querySelector('textarea, [contenteditable="true"], [role="textbox"], .rs2-root')
+        if (hasInput) {
+          heroContainer = cur
+          break
+        }
+        headlineBlock = cur
+        cur = cur.parentElement
+      }
+      if (!heroContainer) {
+        // Fallback while a brand-new session's composer editor is still mounting:
+        // locate the composer stack via host region attributes if already present.
+        var seat = typeof markEl.closest === 'function' ? markEl.closest('[data-composer-seat], [data-conversation-region="composer"]') : null
+        if (seat && seat.children && seat.children.length > 0) {
+          for (var si = 0; si < seat.children.length; si++) {
+            if (typeof seat.children[si].contains === 'function' && seat.children[si].contains(markEl)) {
+              var cand = seat.children[si]
+              // Unwrap display:contents slot host if needed
+              if (cand.children && cand.children.length === 1 && typeof cand.hasAttribute === 'function' && cand.hasAttribute('data-slot')) {
+                cand = cand.children[0]
+              }
+              if (cand && cand.children && cand.children.length >= 2) {
+                heroContainer = cand
+                break
+              }
+            }
+          }
+        }
+      }
+      if (!heroContainer) return null
+      var children = heroContainer.children || []
+      var headChild = null
+      var headIdx = -1
+      var bottomAnchor = null
+      var lastFlowChild = null
+      var composerSiblings = []
+      for (var i = 0; i < children.length; i++) {
+        var child = children[i]
+        if (typeof child.contains === 'function' && child.contains(markEl)) {
+          headChild = child
+          headIdx = i
+        }
+      }
+      for (var j = Math.max(0, headIdx + 1); j < children.length; j++) {
+        var sib = children[j]
+        if (sib === headChild) continue
+        var sibPos = ''
+        try { if (typeof window !== 'undefined' && window.getComputedStyle) sibPos = window.getComputedStyle(sib).position } catch (e) { /* ignore */ }
+        if (sibPos === 'absolute' || sibPos === 'fixed') continue
+        if (!bottomAnchor) bottomAnchor = sib
+        lastFlowChild = sib
+        composerSiblings.push(sib)
+      }
+      // Walk up past transparent `display: contents` slot hosts and centering wrappers
+      // to locate the full-width center pane (e.g. AppFrame's centerCol), stopping right
+      // before the app-shell frame that also owns the left sidebar and right panel.
+      var pane = heroContainer
+      var frame = null
+      var scrollHost = null
+      var clipHost = null
+      var walkEl = heroContainer
+      for (var up = 0; up < 20 && walkEl && walkEl.parentElement && walkEl.parentElement !== document.body && walkEl.parentElement !== document.documentElement; up++) {
+        var parent = walkEl.parentElement
+        var parentCs = null
+        var dispContents = false
+        try {
+          if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+            parentCs = window.getComputedStyle(parent)
+            dispContents = !!(parentCs && parentCs.display === 'contents')
+          }
+        } catch (e) { parentCs = null; dispContents = false }
+        if (!dispContents && parent.style && parent.style.display === 'contents') dispContents = true
+        if (dispContents) {
+          walkEl = parent
+          continue
+        }
+        var pr = null
+        var curR = null
+        try { pr = typeof parent.getBoundingClientRect === 'function' ? parent.getBoundingClientRect() : null } catch (e) { pr = null }
+        try { curR = typeof pane.getBoundingClientRect === 'function' ? pane.getBoundingClientRect() : null } catch (e) { curR = null }
+        if (!pr || !(pr.width > 0) || !(pr.height > 0)) {
+          if (typeof parent.hasAttribute === 'function' && parent.hasAttribute('data-slot')) {
+            walkEl = parent
+            continue
+          }
+          break
+        }
+        var isShellFrame = false
+        try {
+          if (typeof parent.hasAttribute === 'function' && (parent.hasAttribute('data-sidebar-collapsed') || parent.hasAttribute('data-rightbar-collapsed'))) {
+            isShellFrame = true
+          }
+          if (!isShellFrame && typeof parent.querySelector === 'function') {
+            isShellFrame = !!parent.querySelector('aside, [data-dshus-nav-icon], [data-rightbar-col], [data-shell-bottom], [data-shell-overlay]')
+          }
+        } catch (e) { isShellFrame = false }
+        if (isShellFrame) {
+          frame = parent
+          break
+        }
+        if (pane !== heroContainer && curR && curR.left >= 150 && pr.left < 40 && pr.width > curR.width + 120) {
+          frame = parent
+          break
+        }
+        if (!scrollHost && typeof parent.hasAttribute === 'function' && parent.hasAttribute('data-conversation-scroll')) {
+          scrollHost = parent
+        }
+        if (!clipHost && pr.height >= 240 && parentCs) {
+          var oy = String(parentCs.overflowY || parentCs.overflow || '')
+          if (oy === 'auto' || oy === 'scroll' || oy === 'hidden' || oy === 'clip') {
+            clipHost = parent
+          }
+        }
+        pane = parent
+        walkEl = parent
+      }
+      return {
+        pane: pane,
+        frame: frame,
+        scrollHost: scrollHost,
+        clipHost: clipHost || scrollHost,
+        hero: heroContainer,
+        headline: headChild || headlineBlock,
+        bottomAnchor: bottomAnchor,
+        lastFlowChild: lastFlowChild || bottomAnchor,
+        composerSiblings: composerSiblings,
+      }
+    }
+
+function findHostWatermarkNodes(nodes, markEl) {
+      var found = []
+      if (!nodes || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return found
+      var containers = []
+      var walk = nodes.hero
+      var stop = nodes.pane || null
+      for (var step = 0; step < 16 && walk && walk !== document.body && walk !== document.documentElement; step++) {
+        if (containers.indexOf(walk) === -1) containers.push(walk)
+        if (stop && walk === stop) break
+        walk = walk.parentElement
+      }
+      if (stop && containers.indexOf(stop) === -1) containers.push(stop)
+      var seen = new Set()
+      function inspect(el) {
+        if (!el || seen.has(el) || el === markEl) return
+        seen.add(el)
+        if (typeof el.contains === 'function' && el.contains(markEl)) return
+        if (el.classList && (el.classList.contains('dshus-whale-stage') || el.classList.contains('dshus-home-overlay'))) return
+        var tag = String(el.tagName || '').toUpperCase()
+        if (tag === 'HEADER' || tag === 'NAV' || tag === 'ASIDE' || tag === 'STYLE' || tag === 'SCRIPT') return
+        if (typeof el.querySelector === 'function' && el.querySelector('textarea, input, button, a, select, [contenteditable="true"], .rs2-root, .dshus-home-card')) return
+        var cs = null
+        var rect = null
+        try { cs = window.getComputedStyle(el) } catch (e) { cs = null }
+        try { rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null } catch (e) { rect = null }
+        if (!rect || rect.width < 120 || rect.height < 80) return
+        var isAriaHidden = typeof el.getAttribute === 'function' && el.getAttribute('aria-hidden') === 'true'
+        var isNoPointer = !!(cs && cs.pointerEvents === 'none')
+        var isAbs = !!(cs && cs.position === 'absolute')
+        var isGraphicTag = tag === 'CANVAS' || tag === 'PRE' || tag === 'SVG'
+        var hasCodeArt = isAbs && /(?:Everything is a plugin|ctx\.|workspace|session|deepseek)/i.test(String(el.textContent || ''))
+        if (isGraphicTag || ((isAriaHidden || isNoPointer) && isAbs) || hasCodeArt) {
+          found.push(el)
+        }
+      }
+      for (var ci = 0; ci < containers.length; ci++) {
+        var box = containers[ci]
+        var kids = box && box.children ? box.children : []
+        for (var ki = 0; ki < kids.length; ki++) {
+          var kid = kids[ki]
+          inspect(kid)
+          if (found.indexOf(kid) === -1 && kid && kid.children && kid.children.length > 0 && kid.children.length <= 4) {
+            if (typeof kid.contains === 'function' && !kid.contains(markEl)) {
+              for (var gi = 0; gi < kid.children.length; gi++) inspect(kid.children[gi])
+            }
+          }
+        }
+      }
+      return found
+    }
+
+function heroDetectLightBackground(paneEl) {
+      if (uiAppearanceState.theme === 'crystal') return true
+      if (uiAppearanceState.theme === 'obsidian' || uiAppearanceState.theme === 'warm') return false
+      try {
+        if (typeof document !== 'undefined' && document.body && typeof document.body.hasAttribute === 'function') {
+          if (document.body.hasAttribute('data-ds-dark-theme')) return false
+          if (document.documentElement && typeof document.documentElement.hasAttribute === 'function' && document.documentElement.hasAttribute('data-ds-theme-source')) return true
+        }
+      } catch (e) { /* ignore */ }
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        var cur = paneEl || (typeof document !== 'undefined' ? document.body : null)
+        for (var d = 0; d < 8 && cur; d++) {
+          try {
+            var bg = String(window.getComputedStyle(cur).backgroundColor || '')
+            var m = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/.exec(bg)
+            if (m) {
+              var alpha = m[4] === undefined ? 1 : Number(m[4])
+              if (alpha > 0.15) {
+                var lum = 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3])
+                return lum > 145
+              }
+            }
+          } catch (e) { /* ignore */ }
+          cur = cur.parentElement
+        }
+      }
+      return isLightUiMode()
+    }
+
+var HERO_WHALE_FIELD_W = 160
+var HERO_WHALE_FIELD_H = 96
+var HERO_WHALE_CELL_W = 5.6
+var HERO_WHALE_CELL_H = 11
+var HERO_WHALE_FONT = '9px ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, Menlo, monospace'
+var HERO_WHALE_CODE_LINES = [
+      'const [ skills ] = ctx.use(session) // Everything is a plugin; await agent.run()   ',
+      'await session.append(event); type Context = Harness; MCP.connect(ctx.workspace)    ',
+      'const workspace = await ctx.effect(() => dispose); return next(ctx.tools.resolve)  ',
+      'ctx.plugin(agent); yield tool.result; const tools = ctx.tools; await runtime.start  ',
+      'await runtime.start() // Creator Mode; ctx.on("turn/end", next); useSession()      ',
+      'const [ quota ] = ctx.use(usage); type Session = { id: string; tokens: number }    ',
+      'for await (const chunk of stream) { yield chunk.delta; ctx.emit("token", chunk) }  ',
+      'export function apply(ctx: Context) { return ctx.effect(() => runtime.dispose()) } ',
+      'const model = await directory.select(provider, id); await session.sync(workspace)  ',
+      'ctx.inject(["slots", "sessions"], (host) => host.register("hero", renderWhale))    ',
+      'if (cache.hit > 0.9) return cached.result; const trace = await harness.dispatch()  ',
+      'async function* think(prompt: string) { yield* deepseek.reason(prompt, effort) }   ',
+    ]
+var HERO_WHALE_WAKE_TOKENS = ['=>', '()', ';', '{}', 'ctx', '01', '::', '[]', '//']
+var HERO_WHALE_BODY_CTRL = [
+      [-0.95, -0.02], [-0.84, -0.10], [-0.63, -0.17], [-0.34, -0.23], [-0.04, -0.23],
+      [0.16, -0.21], [0.27, -0.27], [0.32, -0.19], [0.50, -0.14], [0.67, -0.10],
+      [0.76, -0.18], [0.87, -0.32], [1.01, -0.38], [0.96, -0.20], [0.84, -0.05],
+      [0.96, 0.04], [0.99, 0.20], [0.83, 0.14], [0.69, 0.00], [0.48, 0.06],
+      [0.22, 0.14], [-0.02, 0.18], [-0.28, 0.20], [-0.54, 0.18], [-0.76, 0.12],
+      [-0.91, 0.05],
+    ]
+var HERO_WHALE_FLIPPER_CTRL = [
+      [-0.30, 0.05], [-0.17, 0.21], [0.02, 0.35], [0.24, 0.42],
+      [0.13, 0.30], [0.00, 0.19], [-0.08, 0.07],
+    ]
+var HERO_WHALE_FAR_FLIPPER_CTRL = [
+      [-0.55, 0.16], [-0.49, 0.24], [-0.37, 0.29], [-0.39, 0.22], [-0.44, 0.16],
+    ]
+var HERO_WHALE_MOUTH_LINE = [[-0.94, 0.01], [-0.76, 0.02], [-0.56, 0.04], [-0.41, 0.058]]
+var heroWhaleFieldCache = null
+
+function heroWhaleGridChar(col, row) {
+      var n = HERO_WHALE_CODE_LINES.length
+      var line = HERO_WHALE_CODE_LINES[((row % n) + n) % n]
+      var len = line.length
+      var idx = (((col + row * 19) % len) + len) % len
+      return line.charAt(idx)
+    }
+
+function heroWhaleSmoothstep(e0, e1, x) {
+      var t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)))
+      return t * t * (3 - 2 * t)
+    }
+
+function heroWhaleCatmullRom(pts, segs) {
+      var out = []
+      var n = pts.length
+      for (var i = 0; i < n; i++) {
+        var p0 = pts[(i - 1 + n) % n]
+        var p1 = pts[i]
+        var p2 = pts[(i + 1) % n]
+        var p3 = pts[(i + 2) % n]
+        for (var s = 0; s < segs; s++) {
+          var t = s / segs
+          var t2 = t * t
+          var t3 = t2 * t
+          out.push([
+            0.5 * ((2 * p1[0]) + (-p0[0] + p2[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3),
+            0.5 * ((2 * p1[1]) + (-p0[1] + p2[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3),
+          ])
+        }
+      }
+      return out
+    }
+
+function heroWhalePrepPoly(poly) {
+      var n = poly.length
+      var segs = new Float32Array(n * 7)
+      for (var i = 0, j = n - 1; i < n; j = i++) {
+        var ax = poly[j][0], ay = poly[j][1]
+        var bx = poly[i][0], by = poly[i][1]
+        var ex = bx - ax, ey = by - ay
+        var base = i * 7
+        segs[base] = ax
+        segs[base + 1] = ay
+        segs[base + 2] = bx
+        segs[base + 3] = by
+        segs[base + 4] = ex
+        segs[base + 5] = ey
+        segs[base + 6] = 1 / (ex * ex + ey * ey || 1e-9)
+      }
+      return segs
+    }
+
+function heroWhalePolySDF(px, py, segs) {
+      var minDist2 = 9
+      var inside = false
+      for (var base = 0; base < segs.length; base += 7) {
+        var ax = segs[base], ay = segs[base + 1]
+        var bx = segs[base + 2], by = segs[base + 3]
+        if (((ay > py) !== (by > py)) && (px < (bx - ax) * (py - ay) / (by - ay) + ax)) {
+          inside = !inside
+        }
+        var ex = segs[base + 4], ey = segs[base + 5]
+        var t = ((px - ax) * ex + (py - ay) * ey) * segs[base + 6]
+        if (t < 0) t = 0
+        else if (t > 1) t = 1
+        var dx = px - (ax + ex * t), dy = py - (ay + ey * t)
+        var d2 = dx * dx + dy * dy
+        if (d2 < minDist2) minDist2 = d2
+      }
+      var dist = Math.sqrt(minDist2)
+      return inside ? -dist : dist
+    }
+
+function heroWhalePolylineDist(px, py, pts) {
+      var minD2 = Infinity
+      var bestT = 0
+      var segs = pts.length - 1
+      for (var i = 0; i < segs; i++) {
+        var ax = pts[i][0], ay = pts[i][1]
+        var bx = pts[i + 1][0], by = pts[i + 1][1]
+        var ex = bx - ax, ey = by - ay
+        var len2 = ex * ex + ey * ey || 1e-9
+        var t = Math.max(0, Math.min(1, ((px - ax) * ex + (py - ay) * ey) / len2))
+        var dx = px - (ax + ex * t), dy = py - (ay + ey * t)
+        var d2 = dx * dx + dy * dy
+        if (d2 < minD2) { minD2 = d2; bestT = (i + t) / segs }
+      }
+      return { dist: Math.sqrt(minD2), t: bestT }
+    }
+
+/**
+ * Lazily bakes a 160x96 3D-shaded sculpted humpback whale luminance mask
+ * (canonical left-facing profile) using smooth Catmull-Rom SDF contours and
+ * directional chiaroscuro lighting so code-matrix text mirrors DSH's built-in whale.
+ */
+function heroWhaleBakedField() {
+      if (heroWhaleFieldCache) return heroWhaleFieldCache
+      var W = HERO_WHALE_FIELD_W
+      var H = HERO_WHALE_FIELD_H
+      var buf = new Uint8Array(W * H)
+      var bodySegs = heroWhalePrepPoly(heroWhaleCatmullRom(HERO_WHALE_BODY_CTRL, 4))
+      var flipperSegs = heroWhalePrepPoly(heroWhaleCatmullRom(HERO_WHALE_FLIPPER_CTRL, 4))
+      var farFlipperSegs = heroWhalePrepPoly(heroWhaleCatmullRom(HERO_WHALE_FAR_FLIPPER_CTRL, 3))
+
+      for (var r = 0; r < H; r++) {
+        var y = -0.48 + (r / (H - 1)) * 0.98
+        if (y < -0.42 || y > 0.46) continue
+        for (var c = 0; c < W; c++) {
+          var x = -1.02 + (c / (W - 1)) * 2.10
+          if (x < -0.99 || x > 1.05) continue
+          var dBody = (y < 0.25) ? heroWhalePolySDF(x, y, bodySegs) : 1
+          var dFlip = (x > -0.36 && x < 0.30 && y > 0.00 && y < 0.46) ? heroWhalePolySDF(x, y, flipperSegs) : 1
+          var dFar = (x > -0.60 && x < -0.32 && y > 0.12 && y < 0.34) ? heroWhalePolySDF(x, y, farFlipperSegs) : 1
+
+          var alpha = 0
+          var lum = 0
+          if (dFar < 0.014) {
+            alpha = heroWhaleSmoothstep(0.014, -0.022, dFar)
+            lum = 0.34 + heroWhaleSmoothstep(0.0, 0.045, -dFar) * 0.24
+          }
+          if (dBody < 0.016) {
+            var a = heroWhaleSmoothstep(0.016, -0.024, dBody)
+            var depth = heroWhaleSmoothstep(0.0, 0.12, -dBody)
+            var dorsalGrad = heroWhaleSmoothstep(0.24, -0.28, y)
+            var l = 0.36 + depth * 0.36 + dorsalGrad * 0.28
+            var backSheen = heroWhaleSmoothstep(0.085, 0.0, Math.abs(y - (-0.14 + 0.04 * x))) * heroWhaleSmoothstep(0.55, -0.82, x)
+            l += backSheen * 0.14
+
+            if (x < -0.15 && y > 0.04) {
+              var pleatArea = heroWhaleSmoothstep(-0.15, -0.40, x) * heroWhaleSmoothstep(0.04, 0.11, y) * heroWhaleSmoothstep(0.0, 0.035, -dBody)
+              l += Math.sin((y - 0.04) * 84 - x * 12) * 0.075 * pleatArea
+            }
+            if (x < -0.35 && y > -0.06 && y < 0.12) {
+              var m = heroWhalePolylineDist(x, y, HERO_WHALE_MOUTH_LINE)
+              var endFade = heroWhaleSmoothstep(1.0, 0.72, m.t)
+              if (m.dist < 0.022) l *= 1 - heroWhaleSmoothstep(0.022, 0.0, m.dist) * 0.48 * endFade
+              var lp = heroWhalePolylineDist(x, y + 0.022, HERO_WHALE_MOUTH_LINE)
+              if (lp.dist < 0.026) l = Math.min(1, l + heroWhaleSmoothstep(0.026, 0.0, lp.dist) * 0.11 * heroWhaleSmoothstep(1.0, 0.70, lp.t))
+            }
+            if (x > -0.52 && x < -0.40 && y > -0.04 && y < 0.05) {
+              var eyeD = Math.hypot((x - (-0.46)) * 0.85, (y - 0.008) * 1.45)
+              if (eyeD < 0.023) l *= 0.30 + 0.70 * heroWhaleSmoothstep(0.0, 0.023, eyeD)
+            }
+            // Seamless 3D perspective shading on lower tail fluke
+            l *= 1 - 0.20 * heroWhaleSmoothstep(0.72, 0.86, x) * heroWhaleSmoothstep(-0.08, 0.05, y)
+            // Soft contact shadow tucked behind foreground pectoral wing flipper
+            if (x > -0.34 && x < 0.34 && y > 0.00 && y < 0.25) {
+              var dFlipShadow = heroWhalePolySDF(x - 0.024, y - 0.016, flipperSegs)
+              if (dFlipShadow < 0.045) l *= 1 - heroWhaleSmoothstep(0.045, -0.02, dFlipShadow) * 0.42
+            }
+            lum = lum * (1 - a) + Math.max(0, Math.min(1, l)) * a
+            alpha = Math.max(alpha, a)
+          }
+          if (dFlip < 0.013) {
+            var fa = heroWhaleSmoothstep(0.013, -0.020, dFlip)
+            var core = heroWhaleSmoothstep(0.0, 0.052, -dFlip)
+            var rootBlend = heroWhaleSmoothstep(0.04, 0.15, y)
+            var fl = 0.54 + core * 0.38 + (1 - heroWhaleSmoothstep(-0.18, 0.22, x)) * 0.08
+            var mixA = fa * (0.55 + 0.45 * rootBlend)
+            lum = lum * (1 - mixA) + Math.min(1, fl) * mixA
+            alpha = Math.max(alpha, fa)
+          }
+          buf[r * W + c] = Math.round(Math.max(0, Math.min(1, alpha * (0.18 + lum * 0.82))) * 255)
+        }
+      }
+      heroWhaleFieldCache = buf
+      return buf
+    }
+
+function heroWhaleSampleField(field, lx, ly) {
+      var u = (lx + 1.02) / 2.10
+      var v = (ly + 0.48) / 0.98
+      if (u <= 0 || u >= 1 || v <= 0 || v >= 1) return 0
+      var fx = Math.min(HERO_WHALE_FIELD_W - 1, Math.floor(u * HERO_WHALE_FIELD_W))
+      var fy = Math.min(HERO_WHALE_FIELD_H - 1, Math.floor(v * HERO_WHALE_FIELD_H))
+      return field[fy * HERO_WHALE_FIELD_W + fx] / 255
+    }
+
+/**
+ * Code-Matrix Sculpted Humpback Whale canvas for the blank New Session page.
+ * Mirrors DSH's built-in 3D-shaded monospace code-art whale aesthetic via a
+ * GPU-composited offscreen code sheet, swims freely across the full canvas
+ * with fluid tail undulation, rests at 0% CPU, and reveals expanding code-wave
+ * water ripples on blank-canvas clicks.
+ */
+function HeroWhaleCanvas(props) {
+      var box = props.box
+      var enabled = props.enabled === true
+      var canvasRef = React.useRef(null)
+      var boxRef = React.useRef(box)
+      boxRef.current = box
+      var appearance = useUiAppearance()
+      var appearanceRef = React.useRef(appearance)
+      appearanceRef.current = appearance
+
+      React.useEffect(function () {
+        if (!enabled || !box) return undefined
+        var canvas = canvasRef.current
+        if (!canvas || typeof canvas.getContext !== 'function') return undefined
+        var ctx2d = null
+        try { ctx2d = canvas.getContext('2d') } catch (e) { ctx2d = null }
+        if (!ctx2d) return undefined
+
+        var disposed = false
+        var rafId = 0
+        var wakeTimer = null
+        var lastTime = 0
+        var lastThemeCheck = 0
+        var lightMode = heroDetectLightBackground(props.paneEl)
+        var reducedMotion = false
+        try {
+          if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+            reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          }
+        } catch (e) { /* ignore */ }
+
+        // Offscreen compositing buffers (used in Chromium/Electron; gracefully falls back in minimal VM mocks)
+        var spriteCanvas = null
+        var codeSheetCanvas = null
+        var maskCanvas = null
+        var codeSheetKey = ''
+        var canComposite = false
+        try {
+          if (typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof ctx2d.drawImage === 'function') {
+            var testC = document.createElement('canvas')
+            var testCtx = testC && typeof testC.getContext === 'function' ? testC.getContext('2d') : null
+            if (testCtx && typeof testCtx.createImageData === 'function' && typeof testCtx.putImageData === 'function' && typeof testCtx.drawImage === 'function') {
+              canComposite = true
+            }
+          }
+        } catch (e) { canComposite = false }
+
+        function ensureWhaleSprite() {
+          if (spriteCanvas || !canComposite) return spriteCanvas
+          var sc = document.createElement('canvas')
+          sc.width = HERO_WHALE_FIELD_W
+          sc.height = HERO_WHALE_FIELD_H
+          var sctx = sc.getContext('2d')
+          var field = heroWhaleBakedField()
+          var img = sctx.createImageData(HERO_WHALE_FIELD_W, HERO_WHALE_FIELD_H)
+          var data = img.data
+          for (var i = 0; i < field.length; i++) {
+            var p = i * 4
+            data[p] = 255
+            data[p + 1] = 255
+            data[p + 2] = 255
+            data[p + 3] = field[i]
+          }
+          sctx.putImageData(img, 0, 0)
+          spriteCanvas = sc
+          return spriteCanvas
+        }
+
+        function ensureCodeSheet(sz, dpr, pal) {
+          if (!canComposite) return null
+          var key = sz.w + 'x' + sz.h + '@' + dpr + ':' + pal.ink + ':' + pal.sheetAlpha
+          if (codeSheetCanvas && codeSheetKey === key) return codeSheetCanvas
+          codeSheetKey = key
+          if (!codeSheetCanvas) codeSheetCanvas = document.createElement('canvas')
+          var pw = Math.round(sz.w * dpr)
+          var ph = Math.round(sz.h * dpr)
+          codeSheetCanvas.width = pw
+          codeSheetCanvas.height = ph
+          var cctx = codeSheetCanvas.getContext('2d')
+          cctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+          cctx.clearRect(0, 0, sz.w, sz.h)
+          cctx.font = HERO_WHALE_FONT
+          cctx.textBaseline = 'top'
+          cctx.textAlign = 'left'
+          cctx.fillStyle = 'rgba(' + pal.ink + ',' + pal.sheetAlpha.toFixed(3) + ')'
+          var rows = Math.ceil(sz.h / HERO_WHALE_CELL_H) + 1
+          var targetCols = Math.ceil(sz.w / HERO_WHALE_CELL_W) + 24
+          var nLines = HERO_WHALE_CODE_LINES.length
+          for (var row = 0; row < rows; row++) {
+            var base = HERO_WHALE_CODE_LINES[row % nLines]
+            var off = (row * 19) % base.length
+            var built = base.slice(off)
+            while (built.length < targetCols) built += base
+            cctx.fillText(built.slice(0, targetCols), 0, row * HERO_WHALE_CELL_H)
+          }
+          return codeSheetCanvas
+        }
+
+        function ensureMaskCanvas(sz, dpr) {
+          if (!canComposite) return null
+          if (!maskCanvas) maskCanvas = document.createElement('canvas')
+          var pw = Math.round(sz.w * dpr)
+          var ph = Math.round(sz.h * dpr)
+          if (maskCanvas.width !== pw || maskCanvas.height !== ph) {
+            maskCanvas.width = pw
+            maskCanvas.height = ph
+          }
+          return maskCanvas
+        }
+
+        var ripples = []
+        var wakeTokens = []
+        var wakeAcc = 0
+        var swimCount = 0
+        // Posterior flexing tail is split into 34 exact 3px columns (58..160px)
+        // with C1 vertical shear; anterior head/thorax (0..58px) draws in 1 piece.
+        var WHALE_SPLIT_PX = 58
+        var WHALE_TAIL_STRIPS = 34
+        var WHALE_TAIL_SW = 3
+        var whale = {
+          phase: 'rest', // 'rest' | 'swim'
+          restLeft: 0.45,
+          x: -320,
+          y: 280,
+          startX: -320,
+          endX: 1200,
+          startY: 280,
+          endY: 280,
+          archAmp: 0,
+          dodgeY: 0,
+          facing: 1, // +1 swimming right, -1 swimming left
+          pitch: 0,
+          vy: 0,
+          drawW: 540,
+          drawH: 324,
+          baseSpeed: 44,
+          speed: 44,
+          wavePhase: 0,
+          alpha: 0,
+          age: 0,
+          duration: 22,
+          boost: 0,
+          glow: 0,
+          pitchVel: 0,
+          flukeX: -320,
+          flukeY: 280,
+        }
+
+        function stageSize() {
+          var b = boxRef.current || {}
+          var w = Math.max(320, Number(b.whaleWidth || b.width) || 900)
+          var h = Math.max(240, Number(b.whaleHeight || (b.stageBottom - b.stageTop)) || 640)
+          return {
+            w: w,
+            h: h,
+            viewLeft: Number(b.whaleViewLeft != null ? b.whaleViewLeft : b.left) || 0,
+            viewTop: Number(b.whaleViewTop != null ? b.whaleViewTop : b.stageTop) || 0,
+          }
+        }
+
+        function syncCanvasResolution() {
+          var sz = stageSize()
+          var dpr = typeof window !== 'undefined' && window.devicePixelRatio ? Math.min(2, window.devicePixelRatio) : 1
+          var pw = Math.round(sz.w * dpr)
+          var ph = Math.round(sz.h * dpr)
+          if (canvas.width !== pw || canvas.height !== ph) {
+            canvas.width = pw
+            canvas.height = ph
+          }
+          ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0)
+          return { w: sz.w, h: sz.h, dpr: dpr, viewLeft: sz.viewLeft, viewTop: sz.viewTop }
+        }
+
+        function startSwim() {
+          var sz = stageSize()
+          var W = sz.w, H = sz.h
+          swimCount++
+          var dir = (swimCount % 2 === 1 ? -1 : 1)
+          if (swimCount > 2 && Math.random() < 0.25) dir = -dir
+          var drawW = Math.max(420, Math.min(760, Math.round(Math.min(W * 0.50, H * 0.90) + (Math.random() - 0.5) * 44)))
+          var drawH = Math.round(drawW * (HERO_WHALE_FIELD_H / HERO_WHALE_FIELD_W))
+          var maxDrawH = H * 0.72
+          if (drawH > maxDrawH) {
+            drawH = Math.round(maxDrawH)
+            drawW = Math.round(drawH * (HERO_WHALE_FIELD_W / HERO_WHALE_FIELD_H))
+          }
+          var margin = drawW * 0.56
+          var startX = dir > 0 ? -margin : W + margin
+          var endX = dir > 0 ? W + margin : -margin
+          var yPad = Math.min(H * 0.42, drawH * 0.46 + 18)
+          var ySpan = Math.max(0, H - yPad * 2)
+          // One calm, sweeping oceanic glide across the viewport (never steep zigzags)
+          var startY = yPad + ySpan * (0.28 + Math.random() * 0.44)
+          var drift = (Math.random() - 0.5) * Math.min(ySpan * 0.42, 120)
+          var endY = Math.max(yPad, Math.min(H - yPad, startY + drift))
+          var archAmp = (Math.random() < 0.5 ? -1 : 1) * Math.min(ySpan * 0.24, 68) * (0.55 + Math.random() * 0.45)
+          var speed = (reducedMotion ? 22 : 40 + Math.random() * 10) * (W > 1100 ? 1.06 : 1)
+          whale.phase = 'swim'
+          whale.x = startX
+          whale.y = startY
+          whale.startX = startX
+          whale.endX = endX
+          whale.startY = startY
+          whale.endY = endY
+          whale.archAmp = archAmp
+          whale.dodgeY = 0
+          whale.facing = dir
+          whale.pitch = 0
+          whale.pitchVel = 0
+          whale.vy = 0
+          whale.drawW = drawW
+          whale.drawH = drawH
+          whale.baseSpeed = speed
+          whale.speed = speed
+          whale.wavePhase = Math.random() * Math.PI * 2
+          whale.alpha = 0
+          whale.age = 0
+          whale.duration = Math.max(14, (W + margin * 2) / Math.max(24, speed))
+          whale.boost = 0
+          whale.glow = 0
+          whale.flukeX = startX - dir * drawW * 0.48
+          whale.flukeY = startY
+        }
+
+        function stopLoop() {
+          if (rafId && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+            window.cancelAnimationFrame(rafId)
+          }
+          rafId = 0
+        }
+
+        function clearWakeTimer() {
+          if (wakeTimer !== null && typeof clearTimeout === 'function') {
+            clearTimeout(wakeTimer)
+          }
+          wakeTimer = null
+        }
+
+        function scheduleWake(seconds) {
+          clearWakeTimer()
+          if (disposed || typeof setTimeout !== 'function') return
+          wakeTimer = setTimeout(function () {
+            wakeTimer = null
+            if (disposed) return
+            if (typeof document !== 'undefined' && document.hidden) {
+              scheduleWake(2)
+              return
+            }
+            if (whale.phase === 'rest') startSwim()
+            ensureLoop()
+          }, Math.max(120, Math.round(seconds * 1000)))
+        }
+
+        function ensureLoop() {
+          if (disposed || rafId) return
+          if (typeof document !== 'undefined' && document.hidden) return
+          lastTime = 0
+          if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+            rafId = window.requestAnimationFrame(tick)
+          }
+        }
+
+        function spawnRipple(x, y) {
+          var hitWhale = false
+          if (whale.phase === 'swim' && whale.alpha > 0.08) {
+            var nd = Math.hypot((x - whale.x) / (whale.drawW * 0.54), (y - whale.y) / (whale.drawH * 0.56))
+            if (nd < 1.15) {
+              hitWhale = true
+              whale.boost = 1.0
+              whale.glow = 1.0
+              whale.dodgeY = (y >= whale.y ? -1 : 1) * (18 + Math.random() * 10)
+            }
+          } else if (whale.phase === 'rest') {
+            whale.restLeft = Math.min(whale.restLeft, 0.9)
+            scheduleWake(whale.restLeft)
+          }
+          ripples.push({
+            x: x,
+            y: y,
+            age: 0,
+            maxAge: hitWhale ? 1.85 : 1.55,
+            maxR: hitWhale ? 174 : 132,
+            hitWhale: hitWhale,
+          })
+          if (ripples.length > 14) ripples.shift()
+          ensureLoop()
+        }
+
+        function onPointerDown(event) {
+          if (disposed) return
+          if (event.button !== undefined && event.button !== 0) return
+          var target = event.target
+          if (target && typeof target.closest === 'function') {
+            if (target.closest('button, a, input, textarea, select, [role="button"], [role="tab"], [role="option"], [contenteditable="true"], dialog, .dshus-home-card, .rs2-root, .rs2-menu, aside, nav')) {
+              return
+            }
+          }
+          var sz = stageSize()
+          var x = event.clientX - sz.viewLeft
+          var y = event.clientY - sz.viewTop
+          if (x < 0 || x > sz.w || y < 0 || y > sz.h) return
+          spawnRipple(x, y)
+        }
+
+        function onVisibility() {
+          if (typeof document !== 'undefined' && document.hidden) {
+            stopLoop()
+          } else if (!disposed) {
+            if (whale.phase === 'swim' || ripples.length > 0 || wakeTokens.length > 0) ensureLoop()
+            else scheduleWake(whale.restLeft > 0 ? whale.restLeft : 1.2)
+          }
+        }
+
+        function palette() {
+          var acc = appearanceRef.current && appearanceRef.current.accent
+          if (lightMode) {
+            var lAcc = acc === 'iris' ? '109,40,217' : acc === 'emerald' ? '5,150,105' : acc === 'amber' ? '180,83,9' : '59,108,246'
+            return { ink: '34,45,68', accent: lAcc, sheetAlpha: 0.28, whaleGain: 0.85, ringAlpha: 0.20 }
+          }
+          var dAcc = acc === 'iris' ? '165,180,252' : acc === 'emerald' ? '110,231,183' : acc === 'amber' ? '245,190,100' : '118,162,255'
+          return { ink: '226,232,244', accent: dAcc, sheetAlpha: 0.34, whaleGain: 0.88, ringAlpha: 0.22 }
+        }
+
+        function emitWakeTokens() {
+          if (reducedMotion || wakeAcc < 0.18) return
+          wakeAcc = 0
+          var tips = [
+            { x: whale.flukeX, y: whale.flukeY - whale.drawH * 0.14 },
+            { x: whale.flukeX, y: whale.flukeY + whale.drawH * 0.10 },
+          ]
+          for (var fi = 0; fi < tips.length; fi++) {
+            if (Math.random() < 0.45) {
+              wakeTokens.push({
+                text: HERO_WHALE_WAKE_TOKENS[Math.floor(Math.random() * HERO_WHALE_WAKE_TOKENS.length)],
+                x: tips[fi].x,
+                y: tips[fi].y,
+                vx: -whale.facing * (6 + Math.random() * 8),
+                vy: (Math.random() - 0.5) * 6,
+                age: 0,
+                maxAge: 1.4 + Math.random() * 0.7,
+              })
+            }
+          }
+          if (wakeTokens.length > 28) wakeTokens.splice(0, wakeTokens.length - 28)
+        }
+
+        function drawWakeTokens(pal) {
+          if (wakeTokens.length === 0) return
+          ctx2d.font = HERO_WHALE_FONT
+          ctx2d.textBaseline = 'top'
+          ctx2d.textAlign = 'left'
+          for (var i = 0; i < wakeTokens.length; i++) {
+            var tok = wakeTokens[i]
+            var p = tok.age / tok.maxAge
+            var a = (1 - p) * (1 - p) * pal.sheetAlpha * 0.55
+            if (a <= 0.004) continue
+            ctx2d.fillStyle = 'rgba(' + pal.ink + ',' + a.toFixed(3) + ')'
+            ctx2d.fillText(tok.text, tok.x, tok.y)
+          }
+        }
+
+        function drawRippleHairlines(pal) {
+          for (var i = 0; i < ripples.length; i++) {
+            var r = ripples[i]
+            var p1 = Math.min(1, r.age / r.maxAge)
+            var r1 = 8 + (1 - Math.pow(1 - p1, 3)) * r.maxR
+            var fade1 = Math.pow(1 - p1, 1.45)
+            if (fade1 > 0.02) {
+              ctx2d.strokeStyle = 'rgba(' + (r.hitWhale ? pal.accent : pal.ink) + ',' + (fade1 * pal.ringAlpha).toFixed(3) + ')'
+              ctx2d.lineWidth = Math.max(0.45, 0.85 * (1 - p1 * 0.45))
+              ctx2d.beginPath()
+              ctx2d.arc(r.x, r.y, r1, 0, Math.PI * 2)
+              ctx2d.stroke()
+            }
+            var age2 = r.age - 0.16
+            var dur2 = r.maxAge - 0.16
+            if (!reducedMotion && age2 > 0 && age2 < dur2) {
+              var p2 = age2 / dur2
+              var r2 = 6 + (1 - Math.pow(1 - p2, 3)) * (r.maxR * 0.82)
+              var fade2 = Math.pow(1 - p2, 1.55) * 0.68
+              if (fade2 > 0.02) {
+                ctx2d.strokeStyle = 'rgba(' + pal.accent + ',' + (fade2 * pal.ringAlpha * 0.85).toFixed(3) + ')'
+                ctx2d.lineWidth = Math.max(0.4, 0.65 * (1 - p2 * 0.45))
+                ctx2d.beginPath()
+                ctx2d.arc(r.x, r.y, r2, 0, Math.PI * 2)
+                ctx2d.stroke()
+              }
+            }
+          }
+        }
+
+        function drawComposited(pal, sz) {
+          var whaleVisible = whale.phase === 'swim' && whale.alpha > 0.005
+          if (!whaleVisible && ripples.length === 0) return
+
+          var sheet = ensureCodeSheet(sz, sz.dpr, pal)
+          var mc = ensureMaskCanvas(sz, sz.dpr)
+          if (!sheet || !mc) return
+          var mctx = mc.getContext('2d')
+          mctx.setTransform(sz.dpr, 0, 0, sz.dpr, 0, 0)
+          mctx.globalCompositeOperation = 'source-over'
+          mctx.globalAlpha = 1
+          mctx.clearRect(0, 0, sz.w, sz.h)
+
+          // 1. Draw the sculpted humpback mask with natural cetacean biomechanics:
+          //    head + pectoral thorax (0..36%) stay sculptural in a single pass,
+          //    while a single slow traveling wave glides seamlessly down the
+          //    peduncle and fluke via C1 vertical shear (zero seams or banding).
+          if (whaleVisible) {
+            var sp = ensureWhaleSprite()
+            var headHeave = reducedMotion ? 0 : -Math.sin(whale.wavePhase - 0.5) * whale.drawH * 0.012
+            var waveAmp = whale.drawH * (reducedMotion ? 0.015 : (0.145 + whale.boost * 0.065))
+            var uSplit = WHALE_SPLIT_PX / HERO_WHALE_FIELD_W
+            function whaleWaveY(u) {
+              if (u <= uSplit) return 0
+              var t = (u - uSplit) / (1 - uSplit)
+              var env = t * t * (3 - 2 * t)
+              var fluke = u > 0.70 ? (u - 0.70) / 0.30 : 0
+              return Math.sin(whale.wavePhase - 2.15 * t) * waveAmp * (env * 0.78 + fluke * fluke * 0.32)
+            }
+            mctx.save()
+            mctx.translate(whale.x, whale.y)
+            if (whale.facing > 0) mctx.scale(-1, 1)
+            mctx.rotate(whale.pitch)
+            mctx.globalAlpha = Math.min(1, whale.alpha * pal.whaleGain)
+            var leftX = -whale.drawW * 0.5
+            var topY = -whale.drawH * 0.5 + headHeave
+            var splitW = whale.drawW * uSplit
+            // Rigid anterior thorax + head + pectoral wing: one unbroken draw.
+            mctx.drawImage(sp, 0, 0, WHALE_SPLIT_PX, HERO_WHALE_FIELD_H, leftX, topY, splitW + 0.35, whale.drawH)
+            // Flexing peduncle + fluke: 34 exact 3px strips joined with C1 shear.
+            var tailDw = whale.drawW * (WHALE_TAIL_SW / HERO_WHALE_FIELD_W)
+            var hasTransform = typeof mctx.transform === 'function'
+            for (var si = 0; si < WHALE_TAIL_STRIPS; si++) {
+              var sx0 = WHALE_SPLIT_PX + si * WHALE_TAIL_SW
+              var uA = sx0 / HERO_WHALE_FIELD_W
+              var uB = (sx0 + WHALE_TAIL_SW) / HERO_WHALE_FIELD_W
+              var xA = leftX + whale.drawW * uA
+              var yA = whaleWaveY(uA)
+              var yB = whaleWaveY(uB)
+              var slope = (yB - yA) / Math.max(0.5, tailDw)
+              mctx.save()
+              if (hasTransform) mctx.transform(1, slope, 0, 1, xA, topY + yA)
+              else mctx.translate(xA, topY + yA)
+              mctx.drawImage(sp, sx0, 0, WHALE_TAIL_SW, HERO_WHALE_FIELD_H, 0, 0, tailDw + 0.35, whale.drawH)
+              mctx.restore()
+            }
+            var tailLocalX = leftX + whale.drawW * 0.96
+            var tailLocalY = headHeave + whaleWaveY(0.96)
+            var cosP = Math.cos(whale.pitch)
+            var sinP = Math.sin(whale.pitch)
+            var rotX = tailLocalX * cosP - tailLocalY * sinP
+            var rotY = tailLocalX * sinP + tailLocalY * cosP
+            whale.flukeX = whale.x + (whale.facing > 0 ? -rotX : rotX)
+            whale.flukeY = whale.y + rotY
+            mctx.restore()
+            emitWakeTokens()
+          }
+
+          // 2. Draw expanding soft-feathered circular ripple masks (illuminating hidden code sheet)
+          for (var ri = 0; ri < ripples.length; ri++) {
+            var r = ripples[ri]
+            var p1 = Math.min(1, r.age / r.maxAge)
+            var r1 = 8 + (1 - Math.pow(1 - p1, 3)) * r.maxR
+            var fade1 = Math.pow(1 - p1, 1.40)
+            var band1 = r.hitWhale ? 28 : 22
+            if (fade1 > 0.015) {
+              var inner1 = Math.max(0, r1 - band1)
+              var outer1 = r1 + band1
+              var g1 = mctx.createRadialGradient(r.x, r.y, inner1, r.x, r.y, outer1)
+              var mid1 = Math.max(0.05, Math.min(0.95, (r1 - inner1) / Math.max(1, outer1 - inner1)))
+              g1.addColorStop(0, 'rgba(255,255,255,0)')
+              g1.addColorStop(mid1, 'rgba(255,255,255,' + Math.min(1, fade1 * 1.15).toFixed(3) + ')')
+              g1.addColorStop(1, 'rgba(255,255,255,0)')
+              mctx.fillStyle = g1
+              mctx.beginPath()
+              mctx.arc(r.x, r.y, outer1, 0, Math.PI * 2)
+              mctx.fill()
+            }
+            var age2 = r.age - 0.16
+            var dur2 = r.maxAge - 0.16
+            if (!reducedMotion && age2 > 0 && age2 < dur2) {
+              var p2 = age2 / dur2
+              var r2 = 6 + (1 - Math.pow(1 - p2, 3)) * (r.maxR * 0.82)
+              var fade2 = Math.pow(1 - p2, 1.50) * 0.72
+              var band2 = 16
+              if (fade2 > 0.015) {
+                var inner2 = Math.max(0, r2 - band2)
+                var outer2 = r2 + band2
+                var g2 = mctx.createRadialGradient(r.x, r.y, inner2, r.x, r.y, outer2)
+                var mid2 = Math.max(0.05, Math.min(0.95, (r2 - inner2) / Math.max(1, outer2 - inner2)))
+                g2.addColorStop(0, 'rgba(255,255,255,0)')
+                g2.addColorStop(mid2, 'rgba(255,255,255,' + fade2.toFixed(3) + ')')
+                g2.addColorStop(1, 'rgba(255,255,255,0)')
+                mctx.fillStyle = g2
+                mctx.beginPath()
+                mctx.arc(r.x, r.y, outer2, 0, Math.PI * 2)
+                mctx.fill()
+              }
+            }
+          }
+
+          // 3. Composite the crisp full-pane monospace code sheet through the 3D mask
+          mctx.globalCompositeOperation = 'source-in'
+          mctx.globalAlpha = 1
+          mctx.drawImage(sheet, 0, 0, sz.w, sz.h)
+
+          // 4. Subtle accent sweep across the whale's code glyphs when clicked near it
+          if (whaleVisible && whale.glow > 0.01) {
+            mctx.globalCompositeOperation = 'source-atop'
+            var sweepPos = (1 - whale.glow) * 2 - 1 // -1 snout to +1 tail
+            var pulseX = whale.x - whale.facing * sweepPos * whale.drawW * 0.48
+            var pulseR = whale.drawW * 0.36
+            var pg = mctx.createRadialGradient(pulseX, whale.y, 0, pulseX, whale.y, pulseR)
+            pg.addColorStop(0, 'rgba(' + pal.accent + ',' + (whale.glow * 0.78).toFixed(3) + ')')
+            pg.addColorStop(1, 'rgba(' + pal.accent + ',0)')
+            mctx.fillStyle = pg
+            mctx.fillRect(whale.x - whale.drawW * 0.7, whale.y - whale.drawH * 0.7, whale.drawW * 1.4, whale.drawH * 1.4)
+          }
+
+          // 5. Blit composited code-art layer onto main canvas
+          ctx2d.drawImage(mc, 0, 0, sz.w, sz.h)
+        }
+
+        function drawDirectFallback(pal, sz) {
+          // Lightweight non-composited fallback for headless/mock canvas environments
+          ctx2d.font = HERO_WHALE_FONT
+          ctx2d.textBaseline = 'top'
+          ctx2d.textAlign = 'left'
+          if (whale.phase === 'swim' && whale.alpha > 0.005) {
+            var field = heroWhaleBakedField()
+            var halfW = whale.drawW * 0.5
+            var halfH = whale.drawH * 0.5
+            var c0 = Math.max(0, Math.floor((whale.x - halfW) / HERO_WHALE_CELL_W))
+            var c1 = Math.min(Math.ceil(sz.w / HERO_WHALE_CELL_W), Math.ceil((whale.x + halfW) / HERO_WHALE_CELL_W))
+            var r0 = Math.max(0, Math.floor((whale.y - halfH) / HERO_WHALE_CELL_H))
+            var r1 = Math.min(Math.ceil(sz.h / HERO_WHALE_CELL_H), Math.ceil((whale.y + halfH) / HERO_WHALE_CELL_H))
+            ctx2d.fillStyle = 'rgba(' + pal.ink + ',' + (whale.alpha * pal.sheetAlpha * 0.75).toFixed(3) + ')'
+            for (var row = r0; row <= r1; row += 2) {
+              var py = row * HERO_WHALE_CELL_H
+              var ly = ((py - whale.y) / Math.max(1, whale.drawH)) * 0.98
+              for (var col = c0; col <= c1; col += 2) {
+                var px = col * HERO_WHALE_CELL_W
+                var lx = (-whale.facing * (px - whale.x) / Math.max(1, whale.drawW)) * 2.10
+                if (heroWhaleSampleField(field, lx, ly) < 0.20) continue
+                var ch = heroWhaleGridChar(col, row)
+                if (ch !== ' ') ctx2d.fillText(ch, px, py)
+              }
+            }
+          }
+          for (var ri = 0; ri < ripples.length; ri++) {
+            var r = ripples[ri]
+            var p1 = Math.min(1, r.age / r.maxAge)
+            var r1 = 8 + (1 - Math.pow(1 - p1, 3)) * r.maxR
+            var fade1 = Math.pow(1 - p1, 1.45)
+            if (fade1 <= 0.02) continue
+            ctx2d.fillStyle = 'rgba(' + pal.ink + ',' + (fade1 * pal.sheetAlpha).toFixed(3) + ')'
+            for (var a = 0; a < 16; a++) {
+              var ang = (a / 16) * Math.PI * 2
+              var gx = r.x + Math.cos(ang) * r1
+              var gy = r.y + Math.sin(ang) * r1
+              var ch2 = heroWhaleGridChar(Math.floor(gx / HERO_WHALE_CELL_W), Math.floor(gy / HERO_WHALE_CELL_H))
+              if (ch2 !== ' ') ctx2d.fillText(ch2, gx, gy)
+            }
+          }
+        }
+
+        function tick(now) {
+          rafId = 0
+          if (disposed) return
+          if (typeof document !== 'undefined' && document.hidden) return
+          var dt = lastTime > 0 ? Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000)) : 0.016
+          lastTime = now
+          var nowSec = now / 1000
+          if (nowSec - lastThemeCheck > 1.0) {
+            lastThemeCheck = nowSec
+            lightMode = heroDetectLightBackground(props.paneEl)
+          }
+
+          var sz = syncCanvasResolution()
+          ctx2d.clearRect(0, 0, sz.w, sz.h)
+
+          // Advance side-profile humpback whale kinematics (serene single-harmonic glide)
+          if (whale.phase === 'swim') {
+            whale.age += dt
+            wakeAcc += dt
+            whale.boost = Math.max(0, whale.boost - dt * 0.65)
+            whale.glow = Math.max(0, whale.glow - dt * 0.58)
+            whale.dodgeY *= Math.pow(0.42, dt)
+            // Single slow, majestic tailbeat (~4.2s per cycle); subtle thrust pulse
+            // locked at 2x the stroke phase (one gentle surge per downstroke/upstroke).
+            var strokeRate = reducedMotion ? 0.55 : (1.50 + whale.boost * 1.15)
+            whale.wavePhase += dt * strokeRate
+            var surge = reducedMotion ? 1 : (1 + 0.075 * Math.cos(2 * whale.wavePhase - 0.6))
+            whale.speed = whale.baseSpeed * surge * (1 + whale.boost * 0.45)
+
+            var vx = whale.facing * whale.speed
+            whale.x += vx * dt
+
+            var spanX = whale.endX - whale.startX
+            var progress = spanX !== 0 ? Math.max(0, Math.min(1, (whale.x - whale.startX) / spanX)) : 0
+            var smoothP = progress * progress * (3 - 2 * progress)
+            var idealY = whale.startY + (whale.endY - whale.startY) * smoothP + whale.archAmp * Math.sin(Math.PI * progress) + whale.dodgeY
+            var yPad = whale.drawH * 0.46 + 14
+            var yMin = yPad
+            var yMax = sz.h - yPad
+            if (yMin > yMax) { yMin = sz.h * 0.5; yMax = yMin }
+            idealY = Math.max(yMin, Math.min(yMax, idealY))
+
+            var desiredVy = Math.max(-28, Math.min(28, (idealY - whale.y) * 1.45))
+            whale.vy += (desiredVy - whale.vy) * Math.min(1, dt * 3.2)
+            whale.y = Math.max(yMin, Math.min(yMax, whale.y + whale.vy * dt))
+
+            // Smooth, dignified heading aligned to the glide slope (±8.5 deg max).
+            var targetPitch = Math.max(-0.15, Math.min(0.15, Math.atan2(-whale.vy, Math.max(32, whale.speed))))
+            var omega = 4.2
+            var accel = omega * omega * (targetPitch - whale.pitch) - 2 * omega * whale.pitchVel
+            whale.pitchVel += accel * dt
+            var rateCap = reducedMotion ? 0.20 : 0.36
+            whale.pitchVel = Math.max(-rateCap, Math.min(rateCap, whale.pitchVel))
+            whale.pitch += whale.pitchVel * dt
+
+            var fadeIn = Math.min(1, whale.age / 2.4)
+            var outPad = whale.drawW * 0.56
+            var pastExit = whale.facing > 0 ? whale.x > sz.w + outPad : whale.x < -outPad
+            var nearExit = whale.age > whale.duration * 0.87 ? Math.max(0, 1 - (whale.age - whale.duration * 0.87) / 2.2) : 1
+            whale.alpha = fadeIn * nearExit
+
+            if (pastExit || whale.age > whale.duration + 3.5 || (whale.alpha <= 0.005 && whale.age > 3)) {
+              whale.phase = 'rest'
+              whale.alpha = 0
+              whale.restLeft = 4.2 + Math.random() * 3.2
+              scheduleWake(whale.restLeft)
+            }
+          }
+
+          for (var ti = wakeTokens.length - 1; ti >= 0; ti--) {
+            var tok = wakeTokens[ti]
+            tok.age += dt
+            tok.x += tok.vx * dt
+            tok.y += tok.vy * dt
+            tok.vx *= 0.985
+            tok.vy *= 0.985
+            if (tok.age >= tok.maxAge) wakeTokens.splice(ti, 1)
+          }
+
+          for (var ri = ripples.length - 1; ri >= 0; ri--) {
+            ripples[ri].age += dt
+            if (ripples[ri].age >= ripples[ri].maxAge) ripples.splice(ri, 1)
+          }
+
+          var pal = palette()
+          drawWakeTokens(pal)
+          if (canComposite) drawComposited(pal, sz)
+          else drawDirectFallback(pal, sz)
+          drawRippleHairlines(pal)
+
+          if (whale.phase === 'swim' || ripples.length > 0 || wakeTokens.length > 0) {
+            if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+              rafId = window.requestAnimationFrame(tick)
+            }
+          }
+        }
+
+        var themeObserver = null
+        if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.body) {
+          try {
+            themeObserver = new MutationObserver(function () {
+              lightMode = heroDetectLightBackground(props.paneEl)
+              codeSheetKey = ''
+            })
+            themeObserver.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+          } catch (e) { themeObserver = null }
+        }
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+          document.addEventListener('pointerdown', onPointerDown, { passive: true })
+          document.addEventListener('visibilitychange', onVisibility)
+        }
+        scheduleWake(whale.restLeft)
+
+        return function () {
+          disposed = true
+          stopLoop()
+          clearWakeTimer()
+          if (themeObserver) { try { themeObserver.disconnect() } catch (e) { /* ignore */ } }
+          if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+            document.removeEventListener('pointerdown', onPointerDown)
+            document.removeEventListener('visibilitychange', onVisibility)
+          }
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [enabled, !!(box && box.width > 0)])
+
+      if (!enabled || !box) return null
+      var stageStyle = {
+        left: (box.whaleLeft != null ? box.whaleLeft : box.left) + 'px',
+        top: (box.whaleTop != null ? box.whaleTop : box.stageTop) + 'px',
+        width: (box.whaleWidth != null ? box.whaleWidth : box.width) + 'px',
+        height: (box.whaleHeight != null ? box.whaleHeight : Math.max(240, box.stageBottom - box.stageTop)) + 'px',
+      }
+      return React.createElement('div', {
+        className: 'dshus-whale-stage',
+        style: stageStyle,
+        'aria-hidden': true,
+      }, React.createElement('canvas', { ref: canvasRef, className: 'dshus-whale-canvas' }))
+    }
+
+function HeroBrandAnchor(props) {
+      var size = (props && Number(props.size)) || 28
+      var anchorRef = React.useRef(null)
+      var paneElRef = React.useRef(null)
+      var ownerIdRef = React.useRef('')
+      if (!ownerIdRef.current) ownerIdRef.current = 'hero-' + (++homeHeroInstanceSeq)
+      var ownerId = ownerIdRef.current
+      var localBoxState = React.useState(null)
+      var localBox = localBoxState[0], setLocalBox = localBoxState[1]
+      var localBoxRef = React.useRef(null)
+      var hero = useHomeHeroState()
+      var active = hero.enabled && !hero.collapsed
+      var whaleActive = hero.whaleEnabled !== false
+      var layered = active || whaleActive
+      React.useEffect(function () {
+        var markEl = anchorRef.current
+        if (!markEl) return undefined
+        // Do not hijack main hero stage when rendered inside a narrow embedded rightbar chat.
+        var isEmbedded = false
+        try {
+          if (typeof markEl.closest === 'function' && markEl.closest('[data-rightbar-col], [class*="embeddedBody"]')) {
+            isEmbedded = true
+          }
+        } catch (e) { isEmbedded = false }
+        if (isEmbedded) return undefined
+
+        homeHeroActiveOwner = ownerId
+        homeHeroState.mounted = true
+        homeHeroNotify()
+
+        var disposed = false
+        var rafId = 0
+        var animRafId = 0
+        var animDeadline = 0
+        var retryTimer = null
+        var zeroWidthTimer = null
+        var settleTimer = null
+        var settleTimer2 = null
+        var settleTimer3 = null
+        var observer = null
+        var frameObserver = null
+        var domWatchObserver = null
+        var boundFrame = null
+        var boundScroll = null
+        var bound = null
+        var hiddenWatermarks = []
+        var appliedGap = 0
+        var lastWinH = 0
+        var lastClipH = 0
+        var lastCompH = 0
+        var lastNonGapH = 0
+        var lastHeroChildCount = 0
+        var trimCount = 0
+        var observedEls = []
+
+        function ownsEl(el) {
+          if (!el || typeof el.getAttribute !== 'function') return true
+          var curOwner = el.getAttribute('data-dshus-hero-owner')
+          return !curOwner || curOwner === ownerId
+        }
+
+        function claimEl(el) {
+          if (el && typeof el.setAttribute === 'function') el.setAttribute('data-dshus-hero-owner', ownerId)
+        }
+
+        function clearWatermarks() {
+          for (var wi = 0; wi < hiddenWatermarks.length; wi++) {
+            try {
+              var wm = hiddenWatermarks[wi]
+              if (wm && wm.removeAttribute && ownsEl(wm)) {
+                wm.removeAttribute('data-dshus-hero-watermark')
+                wm.removeAttribute('data-dshus-hero-owner')
+              }
+            } catch (e) { /* ignore */ }
+          }
+          hiddenWatermarks = []
+        }
+
+        function syncWatermarks(nodes) {
+          clearWatermarks()
+          if (!whaleActive || !nodes) return
+          hiddenWatermarks = findHostWatermarkNodes(nodes, markEl)
+          for (var wi = 0; wi < hiddenWatermarks.length; wi++) {
+            try {
+              if (hiddenWatermarks[wi] && hiddenWatermarks[wi].setAttribute) {
+                claimEl(hiddenWatermarks[wi])
+                hiddenWatermarks[wi].setAttribute('data-dshus-hero-watermark', '1')
+              }
+            } catch (e) { /* ignore */ }
+          }
+        }
+
+        function clearHeroGap(nodes) {
+          if (!nodes) return
+          try {
+            if (nodes.headline && ownsEl(nodes.headline)) {
+              if (nodes.headline.removeAttribute) {
+                nodes.headline.removeAttribute('data-dshus-hero-head')
+                nodes.headline.removeAttribute('data-dshus-hero-layer')
+                nodes.headline.removeAttribute('data-dshus-hero-owner')
+              }
+              if (nodes.headline.style && nodes.headline.style.removeProperty) nodes.headline.style.removeProperty('--dshus-hero-gap')
+            }
+            if (Array.isArray(nodes.composerSiblings)) {
+              nodes.composerSiblings.forEach(function (sib) {
+                if (sib && sib.removeAttribute && ownsEl(sib)) {
+                  sib.removeAttribute('data-dshus-hero-composer')
+                  sib.removeAttribute('data-dshus-hero-owner')
+                }
+              })
+            }
+          } catch (e) { /* ignore */ }
+        }
+
+        function applyHeroLayer(nodes) {
+          if (!nodes) return
+          try {
+            if (nodes.headline && nodes.headline.setAttribute) {
+              if (layered) {
+                claimEl(nodes.headline)
+                nodes.headline.setAttribute('data-dshus-hero-layer', '1')
+              } else if (ownsEl(nodes.headline)) {
+                nodes.headline.removeAttribute('data-dshus-hero-layer')
+              }
+            }
+            if (Array.isArray(nodes.composerSiblings)) {
+              nodes.composerSiblings.forEach(function (sib) {
+                if (!sib) return
+                if (layered && sib.setAttribute) {
+                  claimEl(sib)
+                  sib.setAttribute('data-dshus-hero-composer', '1')
+                } else if (!layered && sib.removeAttribute && ownsEl(sib)) {
+                  sib.removeAttribute('data-dshus-hero-composer')
+                }
+              })
+            }
+          } catch (e) { /* ignore */ }
+        }
+
+        function measureComposerHeight(nodes, winH) {
+          if (!nodes) return 145
+          var topY = Infinity
+          var botY = -Infinity
+          var sibs = Array.isArray(nodes.composerSiblings) && nodes.composerSiblings.length > 0
+            ? nodes.composerSiblings
+            : [nodes.bottomAnchor, nodes.lastFlowChild]
+          for (var i = 0; i < sibs.length; i++) {
+            var el = sibs[i]
+            if (!el || typeof el.getBoundingClientRect !== 'function') continue
+            var r = el.getBoundingClientRect()
+            if (!r || !(r.height > 0)) continue
+            if (r.top < topY) topY = r.top
+            if (r.bottom > botY) botY = r.bottom
+          }
+          if (botY > topY && isFinite(topY) && isFinite(botY)) {
+            return Math.max(100, Math.min(Math.round(winH * 0.65), Math.round(botY - topY)))
+          }
+          return 145
+        }
+
+        function getHeroClipBounds(nodes, winH) {
+          var paneEl = nodes && (nodes.pane || nodes.hero)
+          var paneR = paneEl && typeof paneEl.getBoundingClientRect === 'function' ? paneEl.getBoundingClientRect() : null
+          var clipTop = Math.max(36, Math.round(paneR && paneR.height > 0 ? paneR.top : 40))
+          var clipBottom = paneR && paneR.height > 0 ? Math.min(winH, Math.round(paneR.bottom)) : winH
+          var hosts = [nodes && nodes.scrollHost, nodes && nodes.clipHost]
+          for (var hi = 0; hi < hosts.length; hi++) {
+            var hEl = hosts[hi]
+            if (!hEl || typeof hEl.getBoundingClientRect !== 'function') continue
+            var hr = hEl.getBoundingClientRect()
+            if (!hr || !(hr.height >= 200)) continue
+            if (hr.top > clipTop && hr.top < winH - 200) clipTop = Math.round(hr.top)
+            if (hr.bottom < clipBottom && hr.bottom > clipTop + 200) clipBottom = Math.round(hr.bottom)
+          }
+          // Account for any top conversation header bar inside the center pane (e.g.
+          // ConversationHeader holding split/rightbar icons) even if positioned over scrollBody.
+          var headerParents = [nodes && nodes.pane, nodes && nodes.scrollHost && nodes.scrollHost.parentElement]
+          var paneW = paneR && paneR.width > 0 ? paneR.width : 0
+          for (var pi = 0; pi < headerParents.length; pi++) {
+            var hp = headerParents[pi]
+            if (!hp || !hp.children) continue
+            for (var ci = 0; ci < hp.children.length; ci++) {
+              var sib = hp.children[ci]
+              if (!sib || sib === (nodes && nodes.hero) || sib === (nodes && nodes.scrollHost) || sib === (nodes && nodes.clipHost)) continue
+              if (typeof sib.contains === 'function' && sib.contains(markEl)) continue
+              if (typeof sib.getBoundingClientRect !== 'function') continue
+              var sr = sib.getBoundingClientRect()
+              if (!sr || sr.height < 24 || sr.height > 80 || sr.top > 90 || sr.bottom > 140) continue
+              if (paneW > 0 && sr.width < paneW * 0.5) continue
+              if (sr.bottom > clipTop) clipTop = Math.round(sr.bottom)
+            }
+          }
+          if (clipBottom < clipTop + 200) clipBottom = Math.max(clipTop + 200, winH)
+          return {
+            top: clipTop,
+            bottom: clipBottom,
+            height: Math.max(200, clipBottom - clipTop),
+          }
+        }
+
+        function measureNonGapHeight(nodes, winH) {
+          var markR = markEl && typeof markEl.getBoundingClientRect === 'function' ? markEl.getBoundingClientRect() : null
+          var headH = markR && markR.height > 0 ? Math.min(72, Math.max(36, Math.round(markR.height + 16))) : 48
+          var compH = measureComposerHeight(nodes, winH)
+          var fallback = headH + compH + 56
+          var heroEl = nodes && nodes.hero
+          var heroR = heroEl && typeof heroEl.getBoundingClientRect === 'function' ? heroEl.getBoundingClientRect() : null
+          var hasAppliedGap = !!(nodes && nodes.headline && typeof nodes.headline.getAttribute === 'function' && nodes.headline.getAttribute('data-dshus-hero-head') === '1')
+          var effectiveGap = hasAppliedGap ? appliedGap : 0
+          if (heroR && heroR.height > 0) {
+            var measured = Math.round(heroR.height - effectiveGap)
+            if (measured >= headH + compH - 12 && measured <= headH + compH + 160) {
+              return Math.max(headH + compH, measured)
+            }
+          }
+          return fallback
+        }
+
+        function computeDesiredGap(nodes) {
+          var winH = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 820
+          var clip = getHeroClipBounds(nodes, winH)
+          var nonGapH = measureNonGapHeight(nodes, winH)
+          // Keep headline + card + composer (including composerHero padding-bottom and flex gaps)
+          // comfortably inside the actual scrollport below ConversationHeader, and cap the gap
+          // near the natural Home Card height (~460-520px) so tall screens stay balanced.
+          var maxFit = Math.floor(clip.height - nonGapH - 64)
+          return Math.max(120, Math.min(520, maxFit))
+        }
+
+        function applyHeroGap(nodes, gapPx) {
+          if (!nodes || !nodes.headline) return
+          appliedGap = gapPx
+          try {
+            claimEl(nodes.headline)
+            if (nodes.headline.setAttribute) nodes.headline.setAttribute('data-dshus-hero-head', '1')
+            if (nodes.headline.style && nodes.headline.style.setProperty) nodes.headline.style.setProperty('--dshus-hero-gap', gapPx + 'px')
+          } catch (e) { /* ignore */ }
+          applyHeroLayer(nodes)
+        }
+
+        function observeHeroEl(el) {
+          if (!observer || !el || observedEls.indexOf(el) !== -1) return
+          observedEls.push(el)
+          try { observer.observe(el) } catch (e) { /* ignore */ }
+        }
+
+        function attachObserversForNodes(nodes) {
+          if (!nodes) return
+          if (observer) {
+            observeHeroEl(nodes.pane)
+            observeHeroEl(nodes.scrollHost)
+            observeHeroEl(nodes.clipHost)
+            observeHeroEl(nodes.hero)
+            observeHeroEl(nodes.headline)
+            observeHeroEl(nodes.bottomAnchor)
+            observeHeroEl(nodes.lastFlowChild)
+            if (Array.isArray(nodes.composerSiblings)) {
+              for (var oi = 0; oi < nodes.composerSiblings.length; oi++) observeHeroEl(nodes.composerSiblings[oi])
+            }
+          }
+        }
+
+        function measure() {
+          if (disposed || !bound) return
+          var heroChildCount = bound.hero && bound.hero.children ? bound.hero.children.length : 0
+          var headlineStripped = active && bound.headline && typeof bound.headline.getAttribute === 'function' && bound.headline.getAttribute('data-dshus-hero-head') !== '1'
+          var needsRebind = (bound.pane && bound.pane.isConnected === false)
+            || (bound.hero && bound.hero.isConnected === false)
+            || (bound.headline && bound.headline.isConnected === false)
+            || (lastHeroChildCount > 0 && heroChildCount !== lastHeroChildCount)
+            || headlineStripped
+          if (needsRebind) {
+            var rebound = findHeroLayoutNodes(markEl)
+            if (rebound) {
+              bound = rebound
+              paneElRef.current = rebound.pane || rebound.hero
+              lastHeroChildCount = rebound.hero && rebound.hero.children ? rebound.hero.children.length : 0
+              if (headlineStripped) appliedGap = 0
+              if (active) applyHeroGap(rebound, computeDesiredGap(rebound))
+              else { appliedGap = 0; clearHeroGap(rebound); applyHeroLayer(rebound) }
+              syncWatermarks(rebound)
+              attachObserversForNodes(rebound)
+            }
+          }
+          var paneEl = bound.pane || bound.hero
+          var heroEl = bound.hero || paneEl
+          if (!heroEl || typeof heroEl.getBoundingClientRect !== 'function') return
+          try {
+            var winW = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280
+            var winH = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 820
+            var paneR = paneEl && typeof paneEl.getBoundingClientRect === 'function' ? paneEl.getBoundingClientRect() : null
+            var heroR = heroEl.getBoundingClientRect()
+            var markR = typeof markEl.getBoundingClientRect === 'function' ? markEl.getBoundingClientRect() : null
+            var hr = bound.headline && typeof bound.headline.getBoundingClientRect === 'function' ? bound.headline.getBoundingClientRect() : markR
+            var br = bound.bottomAnchor && typeof bound.bottomAnchor.getBoundingClientRect === 'function' ? bound.bottomAnchor.getBoundingClientRect() : null
+            var lr = bound.lastFlowChild && typeof bound.lastFlowChild.getBoundingClientRect === 'function' ? bound.lastFlowChild.getBoundingClientRect() : br
+            if (!heroR || !(heroR.width > 0)) {
+              if (!disposed && zeroWidthTimer === null && typeof setTimeout === 'function') {
+                zeroWidthTimer = setTimeout(function () { zeroWidthTimer = null; scheduleMeasure() }, 150)
+              }
+              return
+            }
+
+            var hasPane = !!(paneR && paneR.width > 0)
+            var clip = getHeroClipBounds(bound, winH)
+            var stageTop = clip.top
+            var curHeadTop = markR && markR.height > 0
+              ? ((hr && hr.height > 0 && hr.height <= markR.height + 40) ? Math.min(markR.top, hr.top) : markR.top)
+              : (hr ? hr.top : 80)
+            var compH = measureComposerHeight(bound, winH)
+            var nonGapH = measureNonGapHeight(bound, winH)
+            var scrollEl = bound.scrollHost || bound.clipHost || boundScroll
+
+            if (active && bound.headline) {
+              // Dynamically re-balance the hero gap whenever the viewport/scrollport height
+              // or composer/hero non-gap height changes (e.g. pasting images / multi-line text / clearing).
+              if ((lastWinH > 0 && Math.abs(winH - lastWinH) >= 8)
+                || (lastClipH > 0 && Math.abs(clip.height - lastClipH) >= 4)
+                || (lastCompH > 0 && Math.abs(compH - lastCompH) >= 4)
+                || (lastNonGapH > 0 && Math.abs(nonGapH - lastNonGapH) >= 4)) {
+                lastWinH = winH
+                lastClipH = clip.height
+                lastCompH = compH
+                lastNonGapH = nonGapH
+                trimCount = 0
+                var nextGap = computeDesiredGap(bound)
+                if (Math.abs(nextGap - appliedGap) >= 4) {
+                  applyHeroGap(bound, nextGap)
+                  if (scrollEl && scrollEl.scrollTop > 0) {
+                    try { scrollEl.scrollTop = 0 } catch (e) { /* ignore */ }
+                  }
+                  scheduleMeasure()
+                  return
+                }
+              }
+              // Guard top clipping below ConversationHeader, bottom clipping (including
+              // composerHero's padding-bottom), AND real scrollport overflow.
+              var topOverflow = curHeadTop < clip.top + 16 ? Math.ceil((clip.top + 22) - curHeadTop) : 0
+              var curBottom = Math.max(
+                lr && lr.bottom > 0 ? lr.bottom : 0,
+                heroR && heroR.bottom > 0 && heroR.bottom <= winH + 240 ? heroR.bottom : 0
+              )
+              var botOverflow = curBottom > clip.bottom - 12 ? Math.ceil(curBottom - (clip.bottom - 20)) : 0
+              var scrollOverflow = (scrollEl && scrollEl.clientHeight > 0 && scrollEl.scrollHeight > scrollEl.clientHeight + 2)
+                ? Math.ceil(scrollEl.scrollHeight - scrollEl.clientHeight + 20)
+                : 0
+              var totalOverflow = Math.max(topOverflow * 2, topOverflow + botOverflow, scrollOverflow)
+              if (totalOverflow > 0 && appliedGap > 120 && trimCount < 6) {
+                var trimmed = Math.max(120, appliedGap - totalOverflow)
+                if (trimmed < appliedGap) {
+                  trimCount++
+                  applyHeroGap(bound, trimmed)
+                  if (scrollEl && scrollEl.scrollTop > 0) {
+                    try { scrollEl.scrollTop = 0 } catch (e) { /* ignore */ }
+                  }
+                  scheduleMeasure()
+                  return
+                }
+              }
+            }
+            lastWinH = winH
+            lastClipH = clip.height
+            lastCompH = compH
+            lastNonGapH = nonGapH
+
+            // Anchor horizontally to the real hero column (headline + composer stack)
+            // clamped inside the real center-pane so the card stays pixel-centered under
+            // the headline whether the left sidebar or right panel is open or collapsed.
+            var paneLeft = hasPane ? Math.round(paneR.left) : 0
+            var paneRight = hasPane ? Math.min(winW, Math.round(paneR.left + paneR.width)) : winW
+            var stageLeft = Math.round(heroR.left)
+            var stageWidth = Math.round(heroR.width)
+            if (hasPane && paneR.width >= heroR.width) {
+              var clampedLeft = Math.max(paneLeft, stageLeft)
+              var clampedRight = Math.min(paneRight, stageLeft + stageWidth)
+              if (clampedRight - clampedLeft >= 240) {
+                stageLeft = clampedLeft
+                stageWidth = clampedRight - clampedLeft
+              } else {
+                stageLeft = paneLeft
+                stageWidth = Math.max(240, paneRight - paneLeft)
+              }
+            }
+            if (stageWidth < 360) {
+              var cx = Math.round(heroR.left + heroR.width / 2)
+              var minBound = hasPane ? Math.max(0, paneLeft) : 0
+              var maxBound = hasPane ? paneRight : winW
+              var availW = Math.max(280, maxBound - minBound)
+              stageWidth = Math.min(620, Math.max(Math.min(360, availW), Math.min(availW, winW - 40)))
+              stageLeft = Math.max(minBound, Math.min(maxBound - stageWidth, Math.round(cx - stageWidth / 2)))
+            }
+            var stageBottom = clip.bottom
+
+            // Full conversation canvas bounds for the free-swimming whale (spans center pane edge-to-edge)
+            var whaleViewLeft = hasPane && paneR.width >= heroR.width ? Math.max(0, paneLeft) : Math.max(0, stageLeft)
+            var whaleWidth = hasPane && paneR.width >= heroR.width ? Math.max(240, Math.min(winW - whaleViewLeft, paneRight - whaleViewLeft)) : Math.max(stageWidth, winW - whaleViewLeft)
+            var whaleViewTop = Math.max(36, Math.round(hasPane ? Math.min(paneR.top, 44) : 40))
+            var whaleHeight = Math.max(240, winH - whaleViewTop)
+
+            // Anchor top right below the actual headline text line (markR), immune to any
+            // tall decorative watermark sitting inside headChild, and never above stageTop.
+            var headBottom = markR && markR.height > 0 ? Math.min(hr ? hr.bottom : markR.bottom + 8, markR.bottom + 20) : (hr ? hr.bottom : 120)
+            var headTop = curHeadTop
+            var topY = Math.max(stageTop + 12, Math.round(headBottom + 16))
+            var bottomY = br && br.top > 0 ? Math.round(br.top - 14) : Math.round(winH - 180)
+            var align = 'top'
+
+            if (active && (bottomY - topY) < 150) {
+              if ((headTop - stageTop) >= 200) {
+                topY = stageTop + 12
+                bottomY = Math.round(headTop - 14)
+                align = 'bottom'
+              } else {
+                bottomY = Math.max(topY + 120, bottomY)
+              }
+            }
+
+            var origin = heroFixedOrigin(markEl)
+            var clampedBottom = Math.max(topY + 120, bottomY)
+            var nextBox = {
+              left: stageLeft - origin.x,
+              width: stageWidth,
+              stageTop: stageTop - origin.y,
+              stageBottom: stageBottom - origin.y,
+              top: topY - origin.y,
+              bottom: clampedBottom - origin.y,
+              headTop: Math.round(headTop) - origin.y,
+              align: align,
+              whaleLeft: whaleViewLeft - origin.x,
+              whaleTop: whaleViewTop - origin.y,
+              whaleWidth: whaleWidth,
+              whaleHeight: whaleHeight,
+              whaleViewLeft: whaleViewLeft,
+              whaleViewTop: whaleViewTop,
+            }
+            var prev = localBoxRef.current
+            if (!prev || Math.abs(prev.left - nextBox.left) >= 1 || Math.abs(prev.width - nextBox.width) >= 1 || Math.abs(prev.top - nextBox.top) >= 1 || Math.abs(prev.bottom - nextBox.bottom) >= 1 || Math.abs(prev.stageTop - nextBox.stageTop) >= 1 || Math.abs((prev.whaleLeft || 0) - nextBox.whaleLeft) >= 1 || Math.abs((prev.whaleTop || 0) - nextBox.whaleTop) >= 1 || Math.abs((prev.whaleWidth || 0) - nextBox.whaleWidth) >= 1 || Math.abs((prev.whaleHeight || 0) - nextBox.whaleHeight) >= 1 || prev.align !== nextBox.align) {
+              localBoxRef.current = nextBox
+              setLocalBox(nextBox)
+              if (homeHeroActiveOwner === ownerId) {
+                homeHeroState.mounted = true
+                homeHeroState.box = nextBox
+                homeHeroNotify()
+              }
+            }
+          } catch (e) { /* measurement is best-effort */ }
+        }
+
+        function scheduleMeasure() {
+          if (disposed) return
+          if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+            if (rafId && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(rafId)
+            rafId = window.requestAnimationFrame(function () { rafId = 0; measure() })
+          } else {
+            measure()
+          }
+        }
+
+        function trackLayoutTransition(durationMs) {
+          if (disposed) return
+          measure()
+          if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') return
+          var now = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()
+          var target = now + (durationMs || 420)
+          if (target > animDeadline) animDeadline = target
+          if (animRafId) return
+          function step() {
+            animRafId = 0
+            if (disposed) return
+            measure()
+            var tNow = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()
+            var stillAnimating = false
+            try {
+              stillAnimating = !!(boundFrame && typeof boundFrame.hasAttribute === 'function' && boundFrame.hasAttribute('data-animating'))
+            } catch (e) { stillAnimating = false }
+            if (tNow < animDeadline || stillAnimating) {
+              animRafId = window.requestAnimationFrame(step)
+            }
+          }
+          animRafId = window.requestAnimationFrame(step)
+        }
+
+        function onFrameTransitionEnd() {
+          scheduleMeasure()
+        }
+
+        function onScrollMeasure() {
+          scheduleMeasure()
+        }
+
+        function onResize() {
+          trimCount = 0
+          scheduleMeasure()
+        }
+
+        function bindNodes(attempts) {
+          if (disposed || bound) return
+          var nodes = findHeroLayoutNodes(markEl)
+          if (!nodes) {
+            if (attempts < 50 && typeof setTimeout === 'function') {
+              var delay = attempts < 20 ? 60 : 220
+              retryTimer = setTimeout(function () { retryTimer = null; bindNodes(attempts + 1) }, delay)
+            }
+            return
+          }
+          if (domWatchObserver) {
+            try { domWatchObserver.disconnect() } catch (e) { /* ignore */ }
+            domWatchObserver = null
+          }
+          bound = nodes
+          paneElRef.current = nodes.pane || nodes.hero
+          lastWinH = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 820
+          lastClipH = getHeroClipBounds(nodes, lastWinH).height
+          lastCompH = measureComposerHeight(nodes, lastWinH)
+          lastNonGapH = measureNonGapHeight(nodes, lastWinH)
+          lastHeroChildCount = nodes.hero && nodes.hero.children ? nodes.hero.children.length : 0
+          if (active) {
+            applyHeroGap(nodes, computeDesiredGap(nodes))
+          } else {
+            clearHeroGap(nodes)
+            applyHeroLayer(nodes)
+          }
+          syncWatermarks(nodes)
+          observedEls = []
+          observer = typeof window !== 'undefined' && window.ResizeObserver ? new window.ResizeObserver(scheduleMeasure) : null
+          attachObserversForNodes(nodes)
+          if (nodes.frame) {
+            boundFrame = nodes.frame
+            if (typeof window !== 'undefined' && typeof window.MutationObserver === 'function') {
+              try {
+                frameObserver = new window.MutationObserver(function () { trackLayoutTransition(420) })
+                frameObserver.observe(boundFrame, {
+                  attributes: true,
+                  attributeFilter: ['data-sidebar-collapsed', 'data-rightbar-collapsed', 'data-rightbar-fullscreen', 'data-animating', 'style', 'class'],
+                })
+              } catch (e) { frameObserver = null }
+            }
+            if (typeof boundFrame.addEventListener === 'function') {
+              boundFrame.addEventListener('transitionend', onFrameTransitionEnd)
+            }
+          }
+          if (nodes.scrollHost && typeof nodes.scrollHost.addEventListener === 'function') {
+            boundScroll = nodes.scrollHost
+            boundScroll.addEventListener('scroll', onScrollMeasure, { passive: true })
+          }
+          if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            window.addEventListener('resize', onResize)
+          }
+          scheduleMeasure()
+          if (typeof setTimeout === 'function') {
+            settleTimer = setTimeout(function () {
+              settleTimer = null
+              syncWatermarks(bound || nodes)
+              scheduleMeasure()
+            }, 160)
+            settleTimer2 = setTimeout(function () {
+              settleTimer2 = null
+              syncWatermarks(bound || nodes)
+              scheduleMeasure()
+            }, 480)
+            settleTimer3 = setTimeout(function () {
+              settleTimer3 = null
+              syncWatermarks(bound || nodes)
+              scheduleMeasure()
+            }, 1200)
+          }
+        }
+
+        bindNodes(0)
+        // If composer/inputBar mounts lazily after the hero mark (e.g. cold workspace
+        // switch), watch the surrounding conversation subtree so we bind immediately.
+        if (!bound && typeof window !== 'undefined' && typeof window.MutationObserver === 'function') {
+          try {
+            var watchRoot = (typeof markEl.closest === 'function' && markEl.closest('[data-conversation-content], [data-phase], [data-composer-seat]')) || (typeof document !== 'undefined' ? document.body : null)
+            if (watchRoot) {
+              domWatchObserver = new window.MutationObserver(function () {
+                if (!bound && !disposed) bindNodes(0)
+              })
+              domWatchObserver.observe(watchRoot, { childList: true, subtree: true })
+            }
+          } catch (e) { domWatchObserver = null }
+        }
+        return function () {
+          disposed = true
+          if (retryTimer !== null && typeof clearTimeout === 'function') clearTimeout(retryTimer)
+          if (zeroWidthTimer !== null && typeof clearTimeout === 'function') clearTimeout(zeroWidthTimer)
+          if (settleTimer !== null && typeof clearTimeout === 'function') clearTimeout(settleTimer)
+          if (settleTimer2 !== null && typeof clearTimeout === 'function') clearTimeout(settleTimer2)
+          if (settleTimer3 !== null && typeof clearTimeout === 'function') clearTimeout(settleTimer3)
+          if (rafId && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(rafId)
+          if (animRafId && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(animRafId)
+          if (observer) observer.disconnect()
+          if (frameObserver) frameObserver.disconnect()
+          if (domWatchObserver) domWatchObserver.disconnect()
+          if (boundFrame && typeof boundFrame.removeEventListener === 'function') {
+            boundFrame.removeEventListener('transitionend', onFrameTransitionEnd)
+          }
+          if (boundScroll && typeof boundScroll.removeEventListener === 'function') {
+            boundScroll.removeEventListener('scroll', onScrollMeasure)
+          }
+          if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('resize', onResize)
+          }
+          clearWatermarks()
+          clearHeroGap(bound)
+          localBoxRef.current = null
+          if (homeHeroActiveOwner === ownerId) {
+            homeHeroActiveOwner = ''
+            homeHeroState.mounted = false
+            homeHeroState.box = null
+            homeHeroNotify()
+          }
+        }
+      }, [active, whaleActive])
+      var icons = typeof BRAND_ICONS !== 'undefined' ? BRAND_ICONS : null
+      var whaleSrc = icons && icons.model_deepseek ? icons.model_deepseek : null
+      var cls = 'dshus-hero-mark' + (props && props.className ? ' ' + props.className : '')
+      var markElNode = React.createElement('span', {
+        ref: anchorRef,
+        className: cls,
+        style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: size + 'px', height: size + 'px', flex: 'none' },
+        'aria-hidden': true,
+      }, whaleSrc
+        ? React.createElement('img', { src: whaleSrc, alt: '', width: size, height: size, draggable: false, style: { width: size + 'px', height: size + 'px', objectFit: 'contain', display: 'block' } })
+        : React.createElement('svg', { viewBox: '0 0 24 24', width: size, height: size, fill: 'currentColor' },
+          React.createElement('path', { d: 'M12 3a9 9 0 1 0 9 9 9 9 0 0 0-9-9zm0 4.2a4.8 4.8 0 1 1-4.8 4.8A4.8 4.8 0 0 1 12 7.2z' })))
+      if (!props || !props.api) return markElNode
+      return React.createElement(React.Fragment, null,
+        whaleActive && localBox ? React.createElement(HeroWhaleCanvas, { box: localBox, enabled: whaleActive, paneEl: paneElRef.current }) : null,
+        markElNode,
+        React.createElement(NewSessionHomeOverlay, { api: props.api, box: localBox }),
+      )
+    }
+
+function NewSessionHomeCard(props) {
+      useLocaleRevision()
+      var api = props.api
+      var appearance = props.appearance || { theme: 'host', accent: 'auto' }
+      var tabState = React.useState('overview')
+      var tab = tabState[0], setTab = tabState[1]
+      var daysState = React.useState(0)
+      var days = daysState[0], setDays = daysState[1]
+      var dataState = React.useState(null)
+      var data = dataState[0], setData = dataState[1]
+      var loadingState = React.useState(true)
+      var loading = loadingState[0], setLoading = loadingState[1]
+      var quotaState = React.useState({ loaded: false, loading: false, providers: null, accounts: null, error: '' })
+      var quotaInfo = quotaState[0], setQuotaInfo = quotaState[1]
+      var statsReqRef = React.useRef(0)
+      var quotaReqRef = React.useRef(0)
+
+      React.useEffect(function () {
+        if (!api || typeof api.stats !== 'function') { setLoading(false); return undefined }
+        var req = ++statsReqRef.current
+        setLoading(true)
+        Promise.resolve(api.stats({ days: days })).then(function (body) {
+          if (req !== statsReqRef.current) return
+          setData(body || null)
+          setLoading(false)
+        }, function () {
+          if (req !== statsReqRef.current) return
+          setLoading(false)
+        })
+        return function () { statsReqRef.current++ }
+      }, [api, days])
+
+      function loadQuotas(fresh) {
+        if (!api || typeof api.providerQuotas !== 'function') return
+        var req = ++quotaReqRef.current
+        setQuotaInfo(function (prev) { return Object.assign({}, prev, { loading: true, error: '' }) })
+        var tasks = [api.providerQuotas({ fresh: fresh === true })]
+        if (typeof api.accountQuotas === 'function') tasks.push(api.accountQuotas({ fresh: fresh === true }))
+        Promise.allSettled(tasks).then(function (results) {
+          if (req !== quotaReqRef.current) return
+          var provBody = results[0] && results[0].status === 'fulfilled' ? results[0].value : null
+          var acctBody = results[1] && results[1].status === 'fulfilled' ? results[1].value : null
+          var failed = results.every(function (r) { return r.status === 'rejected' })
+          setQuotaInfo({
+            loaded: true,
+            loading: false,
+            providers: provBody,
+            accounts: acctBody,
+            error: failed ? t('配额暂时不可用') : '',
+          })
+        })
+      }
+
+      React.useEffect(function () {
+        if (tab === 'quotas' && !quotaInfo.loaded && !quotaInfo.loading) {
+          loadQuotas(false)
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [tab])
+
+      var totals = (data && data.totals) || null
+      var overview = (data && data.overview) || {}
+      var byDay = (data && Array.isArray(data.byDay)) ? data.byDay : []
+      var byModel = (data && Array.isArray(data.byModel)) ? data.byModel : []
+
+      // Merge models by canonical basename for top-model KPI and 模型 tab
+      var mergedModels = []
+      var modelMap = Object.create(null)
+      for (var mi = 0; mi < byModel.length; mi++) {
+        var row = byModel[mi]
+        var mKey = sharedNormModelKey(row.model || row.key)
+        var existing = modelMap[mKey]
+        if (!existing) {
+          existing = {
+            key: mKey,
+            model: sharedModelDisplayName(row.model || row.key),
+            provider: row.provider || '',
+            providers: row.provider ? [row.provider] : [],
+            billed: row.billed || 0,
+            calls: row.calls || 0,
+            _top: row.billed || 0,
+          }
+          modelMap[mKey] = existing
+          mergedModels.push(existing)
+        } else {
+          existing.billed += row.billed || 0
+          existing.calls += row.calls || 0
+          if (row.provider && existing.providers.indexOf(row.provider) === -1) existing.providers.push(row.provider)
+          if ((row.billed || 0) > existing._top) {
+            existing.model = sharedModelDisplayName(row.model || row.key)
+            existing.provider = row.provider || existing.provider
+            existing._top = row.billed || 0
+          }
+        }
+      }
+      mergedModels.sort(function (a, b) { return (b.billed || 0) - (a.billed || 0) })
+      var totalModelBilled = mergedModels.reduce(function (sum, item) { return sum + (item.billed || 0) }, 0)
+
+      var activeDays = days === 0 && Number.isFinite(overview.usedDays)
+        ? overview.usedDays
+        : byDay.filter(function (d) { return (d.calls || 0) > 0 || (d.billed || 0) > 0 }).length
+      var cacheHitRate = null
+      if (totals) {
+        var cacheBase = (totals.inputTokens || 0) + (totals.cacheReadTokens || 0) + (totals.cacheWriteTokens || 0)
+        if (cacheBase > 0) cacheHitRate = (totals.cacheReadTokens || 0) / cacheBase
+        else if (days === 0 && Number.isFinite(overview.cacheHitRate)) cacheHitRate = overview.cacheHitRate
+      }
+      var topModel = mergedModels.length > 0 ? mergedModels[0] : (overview.recentModel ? { model: overview.recentModel.model, provider: (overview.recentModel.providers && overview.recentModel.providers[0]) || '', calls: overview.recentModel.calls || 0 } : null)
+      var activeSessionsCount = data && Number.isFinite(data.sessions) ? data.sessions : 0
+      var usedSessionsCount = data && Number.isFinite(data.sessionsWithUsage) ? data.sessionsWithUsage : 0
+      var totalSessionsCount = days === 0 ? Math.max(activeSessionsCount, usedSessionsCount) : usedSessionsCount
+      var archivedSessionsCount = days === 0 && activeSessionsCount > 0 && totalSessionsCount > activeSessionsCount ? (totalSessionsCount - activeSessionsCount) : 0
+      var sessionsVal = data ? totalSessionsCount : null
+      var sessionsSub = days > 0
+        ? t('近 {days} 天', { days: days })
+        : (archivedSessionsCount > 0
+          ? t('当前 {active} · 归档 {archived}', { active: fmtExact(activeSessionsCount), archived: fmtExact(archivedSessionsCount) })
+          : (activeSessionsCount > usedSessionsCount && usedSessionsCount > 0
+            ? t('含用量 {count}', { count: fmtExact(usedSessionsCount) })
+            : t('仅本地')))
+
+      var kpiCards = [
+        {
+          key: 'sessions',
+          label: t('会话数'),
+          value: sessionsVal != null ? fmtExact(sessionsVal) : (loading ? '…' : '0'),
+          sub: sessionsSub,
+        },
+        {
+          key: 'calls',
+          label: t('调用数'),
+          value: totals ? fmtExact(totals.calls || 0) : (loading ? '…' : '0'),
+          sub: days > 0 ? t('近 {days} 天', { days: days }) : t('全部历史'),
+        },
+        {
+          key: 'tokens',
+          label: t('Token 总量'),
+          value: totals ? fmt(totals.billed || 0) : (loading ? '…' : '0'),
+          sub: t('仅本地'),
+          tip: totals ? fmtExact(totals.billed || 0) + ' Token' : undefined,
+        },
+        {
+          key: 'days',
+          label: t('活跃天数'),
+          value: data ? fmtExact(activeDays) : (loading ? '…' : '0'),
+          sub: days === 0 && overview.currentStreak > 0
+            ? t('连续 {days} 天', { days: overview.currentStreak })
+            : (days > 0 ? t('近 {days} 天', { days: days }) : t('仅本地')),
+        },
+        {
+          key: 'cache',
+          label: t('缓存命中率'),
+          value: Number.isFinite(cacheHitRate) ? (cacheHitRate * 100).toFixed(1) + '%' : '—',
+          sub: t('仅本地'),
+          tip: t('缓存读取占全部输入的比例'),
+        },
+        {
+          key: 'top-model',
+          label: t('最常用模型'),
+          value: topModel
+            ? React.createElement(React.Fragment, null,
+              React.createElement(ModelBrandIcon, { name: topModel.model, provider: topModel.provider, size: 15 }),
+              React.createElement('span', { className: 'dshus-home-topmodel-name' }, topModel.model))
+            : '—',
+          sub: topModel && topModel.calls > 0 ? t('{count} 次调用', { count: fmtExact(topModel.calls) }) : t('暂无数据'),
+          tip: topModel ? topModel.model : undefined,
+          isModel: true,
+        },
+      ]
+
+      // 24-week compact contribution heatmap (matches Image 5 density so full card fits with zero scrollbar)
+      var dayMap = new Map()
+      for (var di = 0; di < byDay.length; di++) dayMap.set(byDay[di].date, byDay[di])
+      var heat = buildHeatmap(dayMap, days, LOCAL_TZ, 24)
+      var heatWeeks = heat.weeks.slice(-24)
+
+      var filterBar = React.createElement('div', { className: 'dshus-home-filters' },
+        React.createElement('span', { className: 'dshus-home-scope' }, t('本机全部会话')),
+        React.createElement('div', { className: 'dshus-home-ranges', role: 'group', 'aria-label': t('时间范围') },
+          [[0, t('全部')], [30, t('30 天')], [7, t('7 天')]].map(function (opt) {
+            var active = days === opt[0]
+            return React.createElement('button', {
+              key: opt[0],
+              type: 'button',
+              className: 'dshus-home-range-btn' + (active ? ' on' : ''),
+              'aria-pressed': active,
+              onClick: function () { setDays(opt[0]) },
+            }, opt[1])
+          })),
+      )
+
+      var quotaRows = []
+      if (quotaInfo.providers && Array.isArray(quotaInfo.providers.quotas)) {
+        quotaInfo.providers.quotas.forEach(function (q) {
+          if (!q || !Array.isArray(q.metrics) || q.metrics.length === 0) return
+          quotaRows.push({
+            key: 'p:' + q.provider,
+            id: q.provider,
+            name: q.name || q.provider,
+            metrics: q.metrics,
+            custom: !!q.custom,
+          })
+        })
+      }
+      if (quotaInfo.accounts && Array.isArray(quotaInfo.accounts.quotas)) {
+        var acctList = Array.isArray(quotaInfo.accounts.accounts) ? quotaInfo.accounts.accounts : []
+        var chanList = Array.isArray(quotaInfo.accounts.channels) ? quotaInfo.accounts.channels : []
+        quotaInfo.accounts.quotas.forEach(function (aq) {
+          if (!aq || aq.error) return
+          var acct = acctList.find(function (a) { return a.id === aq.accountId && a.channelId === aq.channelId })
+          var chan = chanList.find(function (c) { return c.id === aq.channelId })
+          var metrics = []
+          if (Number.isFinite(aq.total)) {
+            metrics.push({ kind: 'amount', label: t('剩余额度'), remaining: aq.total, currency: aq.currency || '' })
+          }
+          if (Array.isArray(aq.kinds)) {
+            aq.kinds.slice(0, 2).forEach(function (k) {
+              if (k && Number.isFinite(k.total) && k.total > 0 && Number.isFinite(k.balance)) {
+                metrics.push({ kind: 'window', label: k.name || t('配额'), remainingPercent: (k.balance / k.total) * 100, remaining: k.balance, total: k.total })
+              }
+            })
+          }
+          if (metrics.length > 0) {
+            quotaRows.push({
+              key: 'a:' + aq.channelId + ':' + aq.accountId,
+              id: aq.channelId,
+              name: (chan && chan.name ? chan.name : aq.channelId) + (acct && acct.label ? ' · ' + acct.label : ''),
+              metrics: metrics,
+              custom: false,
+            })
+          }
+        })
+      }
+
+      var cardStyle = props.maxHeight ? { maxHeight: props.maxHeight + 'px' } : undefined
+      return React.createElement('section', {
+        className: 'dshus-home-card',
+        'data-dshus-theme': appearance.theme,
+        'data-dshus-accent': appearance.accent,
+        'aria-label': t('用量概览'),
+        style: cardStyle,
+      },
+        React.createElement('div', { className: 'dshus-home-head' },
+          React.createElement('div', { className: 'dshus-home-tabs', role: 'tablist', 'aria-label': t('用量概览') },
+            [['overview', t('概览')], ['models', t('模型')], ['quotas', t('模型配额')]].map(function (entry) {
+              var on = tab === entry[0]
+              return React.createElement('button', {
+                key: entry[0],
+                type: 'button',
+                role: 'tab',
+                className: 'dshus-home-tab' + (on ? ' on' : ''),
+                'aria-selected': on,
+                onClick: function () { setTab(entry[0]) },
+              }, entry[1])
+            })),
+          React.createElement('div', { className: 'dshus-home-actions' },
+            React.createElement('button', {
+              type: 'button',
+              className: 'dshus-home-iconbtn',
+              'aria-label': t('打开完整仪表盘'),
+              'data-dshus-tip': t('打开完整仪表盘'),
+              onClick: function () { setDashboardOpen(true) },
+            }, usageChartIcon(14)),
+            React.createElement('button', {
+              type: 'button',
+              className: 'dshus-home-iconbtn',
+              'aria-label': t('收起概览'),
+              'data-dshus-tip': t('收起概览'),
+              onClick: function () { homeHeroSetCollapsed(true) },
+            }, React.createElement('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+              React.createElement('path', { d: 'M4 10l4-4 4 4' }))))),
+
+        tab === 'overview' && React.createElement('div', { className: 'dshus-home-body', role: 'tabpanel' },
+          filterBar,
+          React.createElement('div', { className: 'dshus-home-grid' },
+            kpiCards.map(function (card) {
+              return React.createElement('div', { key: card.key, className: 'dshus-home-kpi', 'data-dshus-tip': card.tip },
+                React.createElement('div', { className: 'dshus-home-kpi-k' }, card.label),
+                React.createElement('div', { className: 'dshus-home-kpi-v' + (card.isModel ? ' dshus-home-kpi-model' : '') }, card.value),
+                React.createElement('div', { className: 'dshus-home-kpi-sub' }, card.sub))
+            })),
+          React.createElement('div', { className: 'dshus-home-heat', role: 'grid', 'aria-label': t('使用量热力图') },
+            heatWeeks.map(function (week, wIdx) {
+              return React.createElement('div', { key: week.start || wIdx, className: 'dshus-home-heat-col' },
+                week.cells.map(function (cell, cIdx) {
+                  var lv = cell.inWindow ? heatLevel(cell.value, heat.max) : 0
+                  var calls = cell.bucket ? cell.bucket.calls || 0 : 0
+                  var tip = cell.inWindow
+                    ? cell.date + ' · ' + fmt(cell.value || 0) + ' Token · ' + t('{count} 次调用', { count: fmtExact(calls) })
+                    : cell.date
+                  return React.createElement('span', {
+                    key: cIdx,
+                    className: 'dshus-home-heat-cell',
+                    'data-level': lv > 0 ? String(lv) : '0',
+                    'data-out': cell.inWindow ? undefined : '1',
+                    'data-dshus-tip': tip,
+                  })
+                }))
+            })),
+          React.createElement(TokenMetaphorLine, { totalTokens: totals ? totals.billed : 0 }),
+          React.createElement('div', { className: 'dshus-home-foot' }, t('仅统计本机已保存会话（不含云端）'))),
+
+        tab === 'models' && React.createElement('div', { className: 'dshus-home-body', role: 'tabpanel' },
+          filterBar,
+          mergedModels.length > 0
+            ? React.createElement('div', { className: 'dshus-home-models' },
+              mergedModels.slice(0, 8).map(function (item) {
+                var pct = totalModelBilled > 0 ? (item.billed / totalModelBilled) * 100 : 0
+                var barColor = sharedModelColor(item.model)
+                return React.createElement('div', { key: item.key, className: 'dshus-home-model-row' },
+                  React.createElement('div', { className: 'dshus-home-model-head' },
+                    React.createElement(ModelBrandIcon, { name: item.model, provider: item.provider, size: 15 }),
+                    React.createElement('span', { className: 'dshus-home-model-name', 'data-dshus-tip': item.providers.join(' · ') || item.model }, item.model),
+                    React.createElement('span', { className: 'dshus-home-model-stat' }, fmt(item.billed) + ' · ' + formatPct(pct))),
+                  React.createElement('div', { className: 'dshus-home-model-track' },
+                    React.createElement('span', { style: { width: Math.max(2, Math.min(100, pct)) + '%', background: barColor } })))
+              }))
+            : React.createElement('div', { className: 'dshus-home-empty' }, loading ? t('加载中…') : t('暂无数据')),
+          React.createElement('div', { className: 'dshus-home-foot-row' },
+            React.createElement('span', { className: 'dshus-home-foot' }, t('仅统计本机已保存会话（不含云端）')),
+            React.createElement('button', {
+              type: 'button',
+              className: 'dshus-home-link-btn',
+              onClick: function () { setDashboardOpen(true) },
+            }, t('完整仪表盘') + ' ›'))),
+
+        tab === 'quotas' && React.createElement('div', { className: 'dshus-home-body', role: 'tabpanel' },
+          React.createElement('div', { className: 'dshus-home-quota-bar' },
+            React.createElement('span', { className: 'dshus-home-scope' }, t('模型配额')),
+            React.createElement('div', { className: 'dshus-home-actions' },
+              React.createElement('button', {
+                type: 'button',
+                className: 'dshus-home-link-btn',
+                disabled: quotaInfo.loading,
+                onClick: function () { loadQuotas(true) },
+              }, quotaInfo.loading ? t('加载中…') : t('刷新配额')),
+              React.createElement('button', {
+                type: 'button',
+                className: 'dshus-home-link-btn',
+                onClick: function () { openUsageSettings('quota') },
+              }, t('配额与设置') + ' ›'))),
+          quotaInfo.error && React.createElement('div', { className: 'dshus-error', role: 'alert' }, quotaInfo.error),
+          quotaRows.length > 0
+            ? React.createElement('div', { className: 'dshus-home-quotas' },
+              quotaRows.slice(0, 6).map(function (row) {
+                return React.createElement('div', { key: row.key, className: 'dshus-home-quota-card' },
+                  React.createElement('div', { className: 'dshus-home-quota-head' },
+                    React.createElement(ProviderBrandIcon, { id: row.id, name: row.name, size: 15 }),
+                    React.createElement('span', { className: 'dshus-home-quota-name' }, row.name)),
+                  React.createElement('div', { className: 'dshus-home-quota-metrics' },
+                    row.metrics.slice(0, 2).map(function (metric, idx) {
+                      var isWin = metric.kind === 'window' && Number.isFinite(metric.remainingPercent)
+                      var pct = isWin ? Math.max(0, Math.min(100, metric.remainingPercent)) : null
+                      var sym = metric.currency === 'CNY' ? '¥' : metric.currency === 'USD' ? '$' : ''
+                      var valText = isWin
+                        ? Math.round(pct) + '%'
+                        : (Number.isFinite(metric.remaining) ? sym + (metric.currency ? metric.remaining.toFixed(2) : fmtExact(metric.remaining)) : '—')
+                      var tone = isWin ? (pct >= 50 ? 'healthy' : pct >= 20 ? 'warn' : 'low') : 'healthy'
+                      return React.createElement('div', { key: idx, className: 'dshus-home-quota-metric' },
+                        React.createElement('div', { className: 'dshus-home-quota-mline' },
+                          React.createElement('span', { className: 'dshus-home-quota-mlabel' }, quotaLabel(metric.label || t('配额'), row.custom)),
+                          React.createElement('strong', { className: 'dshus-home-quota-mval' }, valText)),
+                        isWin && React.createElement('div', { className: 'dshus-home-quota-track' },
+                          React.createElement('span', { 'data-tone': tone, style: { width: pct + '%' } })))
+                    })))
+              }))
+            : React.createElement('div', { className: 'dshus-home-empty' },
+              React.createElement('span', null, quotaInfo.loading ? t('加载中…') : t('暂无已查询配额')),
+              !quotaInfo.loading && React.createElement('button', {
+                type: 'button',
+                className: 'dshus-home-link-btn',
+                onClick: function () { loadQuotas(true) },
+              }, t('刷新配额')))))
+    }
+
+function NewSessionHomeOverlay(props) {
+      useLocaleRevision()
+      var appearance = useUiAppearance()
+      var hero = useHomeHeroState()
+      var hasLocalBox = !!(props && Object.prototype.hasOwnProperty.call(props, 'box'))
+      var box = hasLocalBox ? props.box : (hero.mounted ? hero.box : null)
+      if (!hero.enabled || !box) return null
+      if (hero.collapsed) {
+        var pillStyle = {
+          left: box.left + 'px',
+          width: box.width + 'px',
+          top: Math.max(12, box.stageTop + 14) + 'px',
+        }
+        return React.createElement('div', {
+          className: 'dshus-home-overlay dshus-home-overlay-collapsed',
+          'data-dshus-theme': appearance.theme,
+          'data-dshus-accent': appearance.accent,
+          style: pillStyle,
+        },
+          React.createElement('button', {
+            type: 'button',
+            className: 'dshus-home-pill',
+            onClick: function () { homeHeroSetCollapsed(false) },
+          }, usageChartIcon(13), React.createElement('span', null, t('展开用量概览'))))
+      }
+      var availH = Math.max(120, box.bottom - box.top)
+      var overlayStyle = {
+        left: box.left + 'px',
+        width: box.width + 'px',
+        top: box.top + 'px',
+        height: availH + 'px',
+      }
+      return React.createElement('div', {
+        className: 'dshus-home-overlay' + (box.align === 'bottom' ? ' dshus-home-overlay-bottom' : ''),
+        style: overlayStyle,
+      },
+        React.createElement(NewSessionHomeCard, { api: props.api, appearance: appearance, maxHeight: availH }))
+    }
+
 function syncModelFeaturesFromControls(control) {
-      if (reasoningVisibility) reasoningVisibility.sync(control && control.settings)
+      if (control && control.settings) {
+        if (uiAppearanceWrites === 0) {
+          uiApplyAppearance(control.settings.uiTheme, control.settings.uiAccent)
+        }
+        homeHeroSyncEnabled(control.settings.showHomeCard !== false)
+        heroWhaleSyncEnabled(control.settings.showHeroWhale !== false)
+      }
       return syncModelSeatFromControls(control)
     }
 
@@ -6703,6 +11740,7 @@ function mountClientOnce(ctx, slots) {
   // not inspectable from here, so these numbers are the only ground truth for
   // the card width and the slider geometry.
   ctx.effect(function () {
+    if (!seatDiagEnabled) return undefined
     if (typeof ctx.timeout !== 'function') return undefined
     if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return undefined
     var schedule = ctx.timeout
@@ -6784,7 +11822,6 @@ function mountClientOnce(ctx, slots) {
   if (typeof window.dispatchEvent === 'function' && typeof window.Event === 'function') window.dispatchEvent(new window.Event('dsh-usage-stats/features-owner'))
   setModelSeatSync(function (enabled) { return syncModelSeat(ctx, enabled) })
   if (seatReadEnabledPref()) syncModelSeat(ctx, true)
-  if (reasoningSettings) ctx.effect(function () { var visibility = reasoningSettings.createVisibility(ctx); reasoningVisibility = visibility; visibility.sync(); return function () { visibility.dispose(); if (reasoningVisibility === visibility) reasoningVisibility = null } }, 'dsh-usage-stats: reasoning')
   ctx.effect(function () { return bootModelSeat(ctx, api) }, 'dsh-usage-stats: model seat')
   ctx.effect(function () { return function () { syncModelSeat(ctx, false); setModelSeatSync(null) } }, 'dsh-usage-stats: model seat cleanup')
   var common = { api: api, uiWorkspace: ctx.get('uiWorkspace'), uiSession: ctx.get('uiSession'), modelDirectories: ctx.get('modelDirectories') }
@@ -6802,6 +11839,11 @@ function mountClientOnce(ctx, slots) {
       return React.createElement(UsageDashboard, { api: api })
     })
   }) }, 'dsh-usage-stats: dashboard overlay')
+  ctx.effect(function () { return slots.inject('conversation.hero.brand.mark', function () {
+    return slots.register({ name: 'conversation.hero.brand.mark', id: SECTION_ID + '-hero-mark', locale: SECTION_ID }, function (slotProps) {
+      return React.createElement(HeroBrandAnchor, Object.assign({}, slotProps, { api: api }))
+    })
+  }) }, 'dsh-usage-stats: new session hero overview')
 }
 
 // `modelDirectories` stays out of this list so a host without the official
@@ -6812,6 +11854,6 @@ function mountClientOnce(ctx, slots) {
 // settings section's model detection also calls `directoryFor` on this fiber,
 // where the cordis guard turns an undeclared access into a throw.
 // `remote.session` is a separate service from `remote`, so both are required.
-exports.inject = ['slots', 'sessions', 'remote', 'remote.session', 'locale', 'timer']; exports.apply = apply; exports.__components = { Heatmap, HeatPager, buildHeatmap, OverviewDetails, TokenSpeedRanking, UsageDisplayControls, ControlsPanel, DetectionPanel, ProviderPicker };
+exports.inject = ['slots', 'sessions', 'remote', 'remote.session', 'locale', 'timer']; exports.apply = apply; exports.__components = { Heatmap, HeatPager, buildHeatmap, OverviewDetails, TokenSpeedRanking, UsageDisplayControls, ControlsPanel, DetectionPanel, ProviderPicker, LogsPanel, TeamsPanel, DashboardTeamsSection, AgentTeamsPanel, DashboardAgentTeamsSection, HeroBrandAnchor, HeroWhaleCanvas, NewSessionHomeCard, NewSessionHomeOverlay };
 return module.exports
 } })

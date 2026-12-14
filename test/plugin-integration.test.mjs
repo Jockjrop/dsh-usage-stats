@@ -122,6 +122,31 @@ test('the default-model route carries the model a not-yet-created session starts
   assert.equal((await f.post('/api/dsh-usage-stats/default-model', { provider: '  ', model: 'm2' })).status, 400)
 })
 
+test('model-metadata resolves contextWindow and inputModalities across providers while isolating failures', async t => {
+  const f = await fixture(t, ['stats'])
+  const llm = f.services.get('llm')
+  llm.listProviders = () => [{ id: 'xingchiapi', name: 'xingchiapi' }, { id: 'broken', name: 'broken' }]
+  llm.listModels = async (provider) => {
+    if (provider === 'broken') throw new Error('provider offline')
+    return [{ id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra' }, { id: 'deepseek-chat', name: 'DeepSeek' }]
+  }
+  llm.resolveModelInfo = async (provider, model) => {
+    if (provider === 'xingchiapi' && model === 'gpt-6.3-astra') {
+      return { provider, id: model, context: { contextWindow: 262144 }, inputModalities: ['text', 'image'] }
+    }
+    return { provider, id: model, context: { contextWindow: 131072 }, inputModalities: ['text'] }
+  }
+  const res = await f.get('/api/dsh-usage-stats/model-metadata')
+  assert.equal(res.status, 200)
+  assert.deepEqual(res.body, {
+    ok: true,
+    models: {
+      'xingchiapi:gpt-6.3-astra': { contextWindow: 262144, inputModalities: ['text', 'image'] },
+      'xingchiapi:deepseek-chat': { contextWindow: 131072, inputModalities: ['text'] },
+    },
+  })
+})
+
 test('model hub starts alone without session scanning and keeps the legacy model routes', { skip: !hub && 'Set DSH_MODELS_HUB_DIR to run the paired-plugin checks' }, async t => {
   const f = await fixture(t, ['hub'])
   assert.equal((await f.get('/api/dsh-models-hub/integration')).body.usageStats, false)

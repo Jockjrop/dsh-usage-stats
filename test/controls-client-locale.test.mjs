@@ -120,7 +120,7 @@ test('model detection visibility persists independently and never starts inferen
  assert.ok(requests.every(url=>!url.includes('/model-detection')));
 })
 
-test('controls group related switches, default reasoning on, and keep failed saves unchanged', async () => {
+test('controls group related switches and keep failed saves unchanged', async () => {
   const settings = { autoQuota: false, intervalMinutes: 300, showModelDetails: true, customQueries: [] }
   let failSave = false
   const h = harness({ language: 'zh', fetch: async (url, opts = {}) => {
@@ -138,13 +138,13 @@ test('controls group related switches, default reasoning on, and keep failed sav
     const el = h.component(h.controlsPage().tree, 'ControlsPanel')
     return h.render(el.type, el.props).tree
   }
-  const reasoningSwitch = () => find(controls(), node => node.props?.['aria-label'] === '模型推理强度')
-  assert.equal(reasoningSwitch().props['aria-checked'], true, 'missing saved keys use the default-on value')
+  const modelSelectSwitch = () => find(controls(), node => node.props?.role === 'switch' && node.props['aria-label'] === '高级模型选择器')
+  assert.equal(modelSelectSwitch().props['aria-checked'], false, 'missing saved keys keep the selector off')
   // 模型功能 and 用量展示 are two of the four control cards. They carry no
   // visible heading: each is named by aria-label on the card itself, so a screen
   // reader still announces the group while the UI shows no section titles.
   for (const [label, switches] of [
-    ['模型功能', ['模型推理强度', '高级模型选择器', '自动获取剩余余额']],
+    ['模型功能', ['高级模型选择器', '自动获取剩余余额']],
     ['用量展示', ['模型明细与分布', 'token输出速度', '模型检测']],
   ]) {
     const card = find(controls(), node => node.type === 'section' && node.props?.['aria-label'] === label)
@@ -161,21 +161,21 @@ test('controls group related switches, default reasoning on, and keep failed sav
   assert.ok(find(querySection, node => node.props?.id === 'dshus-control-query-heading'), 'the query source lives in the query card')
   assert.ok(!find(querySection, node => node.props?.id === 'dshus-query-provider-label'), 'the field does not repeat the card heading')
   assert.ok(!find(controls(), node => node.props?.id === 'dshus-auto-interval'))
-  reasoningSwitch().props.onClick(); await settle()
-  assert.equal(settings.modelReasoning, false)
-  assert.equal(reasoningSwitch().props['aria-checked'], false)
+  modelSelectSwitch().props.onClick(); await settle()
+  assert.equal(settings.advancedModelSelect, true)
+  assert.equal(modelSelectSwitch().props['aria-checked'], true)
   failSave = true
-  reasoningSwitch().props.onClick(); await settle()
-  assert.equal(settings.modelReasoning, false)
-  assert.equal(reasoningSwitch().props['aria-checked'], false, 'failed saves do not change feature visibility')
+  modelSelectSwitch().props.onClick(); await settle()
+  assert.equal(settings.advancedModelSelect, true)
+  assert.equal(modelSelectSwitch().props['aria-checked'], true, 'failed saves do not change feature visibility')
   failSave = false
-  reasoningSwitch().props.onClick(); await settle()
-  assert.equal(reasoningSwitch().props['aria-checked'], true)
+  modelSelectSwitch().props.onClick(); await settle()
+  assert.equal(modelSelectSwitch().props['aria-checked'], false)
   h.locale.switch('en')
   // The two feature cards carry no visible title, so the English copy starts at
   // the first switch and the query card keeps its visible heading.
   const englishText = textOf(controls())
-  assert.match(englishText, /Model reasoning settings.*Advanced model selector.*Fetch remaining balance automatically/)
+  assert.match(englishText, /Advanced model selector.*Fetch remaining balance automatically/)
   assert.match(englishText, /Model detection/)
   assert.match(englishText, /Query source/)
   // The card names still reach assistive tech even though they are not painted.

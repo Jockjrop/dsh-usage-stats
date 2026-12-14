@@ -40,6 +40,25 @@ function fmtInTz(dateOrMs, tzMin) {
       return y + '-' + mo + '-' + day + ' ' + h + ':' + min + ':' + s
     }
 
+/** Coarse "time since" label for dense lists; falls back to the absolute
+    timestamp once the gap is too wide to read as a relative one. */
+function fmtRelative(value, tzMin) {
+  if (value === null || value === undefined || value === '') return '—'
+  var ms = typeof value === 'number' ? value : new Date(value).getTime()
+  if (!Number.isFinite(ms) || ms <= 0) return '—'
+  var diff = Date.now() - ms
+  if (diff < 0) diff = 0
+  var minutes = Math.floor(diff / 60000)
+  if (minutes < 1) return t('刚刚')
+  if (minutes < 60) return t('{minutes} 分钟前', { minutes: minutes })
+  var hours = Math.floor(minutes / 60)
+  if (hours < 24) return t('{hours} 小时前', { hours: hours })
+  var days = Math.floor(hours / 24)
+  if (days === 1) return t('昨天')
+  if (days < 30) return t('{days} 天前', { days: days })
+  return fmtInTz(ms, tzMin)
+}
+
 function fmtFetched(value) {
       if (value === null || value === undefined || value === '') return '—'
       var ms = typeof value === 'number' ? value : new Date(value).getTime()
@@ -80,5 +99,5 @@ function readJson(response) {
       })
     }
 
-  return { fmt, fmtExact, fmtReset, fmtInTz, fmtFetched, fmtCost, formatPct, monthShort, readJson }
+  return { fmt, fmtExact, fmtReset, fmtInTz, fmtRelative, fmtFetched, fmtCost, formatPct, monthShort, readJson }
 }

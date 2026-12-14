@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="#installation"><img src="https://img.shields.io/badge/DSH-Desktop-2563eb?style=flat-square" alt="DSH Desktop"></a>
-  <a href="https://github.com/Jockjrop/dsh-usage-stats/releases/latest"><img src="https://img.shields.io/badge/release-v0.2.9-64748b?style=flat-square" alt="Plugin version 0.2.9"></a>
+  <a href="https://github.com/Jockjrop/dsh-usage-stats/releases/latest"><img src="https://img.shields.io/badge/release-v0.3.0-64748b?style=flat-square" alt="Plugin version 0.3.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-22c55e?style=flat-square" alt="Apache 2.0 license"></a>
 </p>
 
@@ -27,13 +27,21 @@
 </p>
 
 <p align="center">
-  <a href="screenshots/usage.png"><img src="screenshots/usage.png" alt="Usage overview, hourly trend and calendar heatmap" width="860"></a>
+  <a href="screenshots/home-overview.png"><img src="screenshots/home-overview.png" alt="New-session home with local session statistics and a usage heatmap" width="860"></a>
 </p>
 
-<p align="center"><sub>See today's and lifetime usage, hourly trends, the heatmap and model output speed.</sub></p>
+<p align="center"><sub>See local usage on the new-session home and switch to models or quotas.</sub></p>
 
 <table align="center">
   <tbody>
+    <tr>
+      <td align="center"><a href="screenshots/model-picker-grid.png"><img src="screenshots/model-picker-grid.png" alt="Advanced model selector with providers, a model grid and reasoning levels" width="420"></a><br><sub>Browse models by provider and adjust the reasoning level.</sub></td>
+      <td align="center"><a href="screenshots/model-picker-usage.png"><img src="screenshots/model-picker-usage.png" alt="Usage details in the model selector" width="420"></a><br><sub>See hourly usage and cost from the model selector.</sub></td>
+    </tr>
+    <tr>
+      <td align="center"><a href="screenshots/workspace-usage.png"><img src="screenshots/workspace-usage.png" alt="Workspace sessions with tokens, cost and cache hit rate" width="420"></a><br><sub>Review session usage by workspace.</sub></td>
+      <td align="center"><a href="screenshots/agent-teams.png"><img src="screenshots/agent-teams.png" alt="Agent teams with a task board and usage by member" width="420"></a><br><sub>See each team's task board and member usage.</sub></td>
+    </tr>
     <tr>
       <td align="center"><a href="screenshots/logs.png"><img src="screenshots/logs.png" alt="Request log with tokens, cost and speed" width="420"></a><br><sub>Check the tokens, cost and speed of every request.</sub></td>
       <td align="center"><a href="screenshots/costs.png"><img src="screenshots/costs.png" alt="Costs with range totals and per-model spending" width="420"></a><br><sub>Review spending by model and price unpriced models.</sub></td>
@@ -50,7 +58,11 @@
 </table>
 
 <p align="center">
-  <a href="screenshots/dashboard.png"><img src="screenshots/dashboard.png" alt="Sidebar usage dashboard with range metrics, trend and request log" width="860"></a>
+  <a href="screenshots/usage.png"><img src="screenshots/usage.png" alt="Usage panel showing today's and lifetime usage, active days and cache hit rate" width="860"></a>
+</p>
+
+<p align="center">
+  <a href="screenshots/dashboard.png"><img src="screenshots/dashboard.png" alt="Sidebar dashboard with range cost, model rankings and agent teams" width="860"></a>
 </p>
 
 <p align="center"><sub>Open the dashboard from the sidebar for range cost, trends and the latest requests.</sub></p>
@@ -63,9 +75,11 @@
 | **Logs** | Review every request's app, provider, model, cost, tokens and speed over time, with filters and paging. |
 | **Costs** | Convert tokens into money with the price table, review total and range cost, range tokens and per-model spending, and maintain custom rates. |
 | **Rules** | Merge different raw names of the same model into one name so usage, logs and costs are counted together. |
+| **Workspace usage** | Review session tokens, cost, output speed and time to first token by workspace. |
+| **Agent teams** | Inspect task boards, team members and their usage by session tree, with links to each member's request log. |
 | **Quotas** | Check provider balances, account credits and quota windows, with manual or scheduled refresh and custom queries. |
 | **Detection** | Select a provider and model independently, confirm a budget, then run LM Fingerprint sampling and review request progress, sample status, candidate rankings and saved results. |
-| **Controls** | Adjust display preferences, quota query settings, the advanced model selector and per-model reasoning levels. |
+| **Controls** | Adjust display preferences, quota query settings and the advanced model selector. |
 
 - **Follow usage trends:** browse daily/weekly heatmaps, switch between 7/30-day trends and compare providers and models.
 - **Sidebar dashboard:** open Usage Stats from the sidebar to switch between cost, requests, real tokens and cache hit rate, view hourly, daily, monthly or 53-week heatmap charts, and inspect the built-in request log with filters and paging.
@@ -74,14 +88,14 @@
 - **Refresh quotas on demand:** use DSH credentials for configured providers. Account quotas require the corresponding plugin or host service. Automatic refresh is off by default.
 - **Consistent number units:** large values use `k` / `M` / `B` across Chinese, English and Japanese.
 - **Run independent detection:** follow model selection, budget confirmation and results. Use three samples by default or one for screening, with progress, cancellation, timeouts and usage budgets.
-- **Adjust model settings:** control the advanced model selector and reasoning features independently while retaining model properties, parameter mappings and saved preferences.
+- **Adjust model settings:** control the advanced model selector while retaining model properties, parameter mappings and saved preferences.
 - **Follow the application language:** Chinese, English and Japanese UI text follows DSH's selected language; custom names and quota labels remain unchanged.
 
 Detection compares random-number samples with a reference library. Rankings and library confidence measure similarity to known candidates; they do not prove model identity or capability. Reading catalogs, budgets or saved results does not start inference.
 
 ## Installation
 
-Plugin version **0.2.9** supports **DSH Desktop `0.2.1-rc.5`** with the compatibility range `>=0.2.1-rc.1`. The host plugin manager rejects installation or activation on a mismatched runtime.
+Plugin version **0.3.0** declares DSH Desktop compatibility with `>=0.2.1-rc.1`. The team-mode switch depends on the services available in the host.
 
 **Recommended: install the [npm package `@sligqoer/dsh-usage-stats`](https://www.npmjs.com/package/@sligqoer/dsh-usage-stats) through DSH Desktop.** It includes prebuilt modules, needs no Git checkout or local build, and supports Check updates when installed by package name.
 
@@ -107,16 +121,16 @@ Click **Enable now**, then open **Settings → Usage Stats**. Fully exit and reo
 Enter this in the same installer for this release:
 
 ```text
-@sligqoer/dsh-usage-stats@0.2.9
+@sligqoer/dsh-usage-stats@0.3.0
 ```
 
 Alternatively, download a `.tgz` and `SHA256SUMS` from the [GitHub release page](https://github.com/Jockjrop/dsh-usage-stats/releases/latest), verify the hash and enter the archive's local absolute path. Do not extract it before installation.
 
 ```powershell
-Get-FileHash ./sligqoer-dsh-usage-stats-0.2.9.tgz -Algorithm SHA256
+Get-FileHash ./sligqoer-dsh-usage-stats-0.3.0.tgz -Algorithm SHA256
 ```
 
-Assets include `sligqoer-dsh-usage-stats-0.2.9.tgz`, the equivalent `dsh-usage-stats.tgz`, and `SHA256SUMS`. Both archives contain identical modules.
+Assets include `sligqoer-dsh-usage-stats-0.3.0.tgz`, the equivalent `dsh-usage-stats.tgz`, and `SHA256SUMS`. Both archives contain identical modules.
 
 </details>
 
@@ -135,11 +149,13 @@ If you use the old `dsh-usage-stats` package name, uninstall it once and install
 2. Use Logs to filter requests by provider and model, Costs to pick a date range and maintain the price table, and Rules to merge different names of the same model.
 3. Refresh provider or account cards in Quotas. Automatic refresh is off by default; enable it in Controls after confirming the notice.
 4. Select a provider and model in Detection, set sample counts and output limits, click **Preview detection budget**, then confirm with **Start detection (uses tokens)**. Reading catalogs or saved results never starts detection.
-5. Use Controls to toggle the advanced model selector, reasoning features and detection independently, or edit custom quota queries. The Quick start button in the top-right explains each tab.
+5. Use Controls to toggle the advanced model selector and detection independently, or edit custom quota queries. The Quick start button in the top-right explains each tab.
 
 Detection guides you through choosing a model, confirming the budget and reviewing results. Changing the model or parameters requires a new budget preview. While a test runs, you can follow request progress and sample status or cancel it. Saved results retain their original model and parameters; detection details and engine information expand on demand.
 
 ## Data and compatibility
+
+When the host's Node.js runtime lacks Zstd decompression, Agent teams uses the SQLite data it can read. Compressed historical team journals require a runtime with Zstd support.
 
 Local data is stored under `DSH_HOME/storages`:
 
@@ -156,7 +172,7 @@ Local data is stored under `DSH_HOME/storages`:
 
 Conversation tokens come from DSH session logs. Detection usage is deduplicated by task and sample ID before aggregation. Request diagnostics are excluded from token totals. Updates retain saved configuration and usage history. On platforms that support it, these files are written owner-only.
 
-After upgrading from 0.2.0, detection uses LM Fingerprint. The earlier behavioral references, KBF import/export and capability baseline tests are no longer provided; previously incurred detection usage remains available. Release packages exclude personal sessions, account credentials, quota caches and detection history; local caches are written with owner-only permissions.
+After upgrading from 0.2.0, detection uses LM Fingerprint. The earlier behavioral references, KBF import/export and capability baseline tests are no longer provided; previously incurred detection usage remains available. Release packages exclude raw session files, account credentials, quota cache files and detection history files. Local caches are written with owner-only permissions.
 
 ## FAQ
 
@@ -197,4 +213,4 @@ npm run release
 
 Edit `src/` and run `npm run build` to generate `lib/`. `src/client.js` is the renderer template; the build inlines `client-messages.js`, `client-styles.js`, `client-format.js` and the other modules at their markers, so the shipped artifact is still a single `lib/client.js`. `npm run lint` checks syntax, JSON documents and the three-language table; `npm run check:release` checks versions, generated files, third-party integrity and private workspace files. `npm run release` builds the package and verifies installation and loading in an isolated temporary project; artifacts go to `release/`.
 
-The GitHub workflow requires the tag to match the package version (`v0.2.9` for this release) and publishes the same verified archive to npm and GitHub Releases. The npm trusted publisher workflow file is `.github/workflows/release.yml`. Third-party assets, source revisions and licenses are recorded in `third_party/` and [NOTICE](NOTICE). This project uses the [Apache-2.0 license](LICENSE).
+The GitHub workflow requires the tag to match the package version (`v0.3.0` for this release) and publishes the same verified archive to npm and GitHub Releases. The npm trusted publisher workflow file is `.github/workflows/release.yml`. Third-party assets, source revisions and licenses are recorded in `third_party/` and [NOTICE](NOTICE). This project uses the [Apache-2.0 license](LICENSE).
